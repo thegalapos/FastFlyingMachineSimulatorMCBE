@@ -14,6 +14,10 @@ from scripts.update_bank import engine_fingerprint
 
 
 class SiteBuildTests(unittest.TestCase):
+    def test_checked_in_bank_measurements_match_current_engine(self):
+        catalogue = json.loads((build_site.BANK / "catalogue.json").read_text(encoding="utf-8"))
+        self.assertEqual(catalogue["engine_sha256"], engine_fingerprint(build_site.ROOT))
+
     def test_engine_fingerprint_ignores_checkout_line_endings(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
