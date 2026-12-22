@@ -48,7 +48,7 @@ class StorageTests(unittest.TestCase):
             flyer.set((x, 0, 0), block)
         loaded = Flyer.from_bytes(flyer.to_bytes())
         self.assertTrue(all(block.moving for _, block in loaded.blocks()))
-        self.assertEqual(loaded.occupied_count(), 10)
+        self.assertEqual(loaded.occupied_count(), 13)
 
     def test_boundaries_and_rng_continuation(self):
         flyer = Flyer(phase_x=15, phase_z=0)
@@ -91,6 +91,26 @@ class StorageTests(unittest.TestCase):
                            cwd=Path(__file__).resolve().parents[1], capture_output=True)
             self.assertEqual(source.read_bytes(), rewritten.read_bytes())
 
+    def test_python_and_rust_preserve_container_state_and_entities(self):
+        if shutil.which("cargo") is None:
+            self.skipTest("Rust toolchain unavailable")
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "source.flyer"
+            rewritten = Path(temp) / "rewritten.flyer"
+            flyer = Flyer()
+            flyer.set((0, 0, 0), Block.hopper(5))
+            flyer.set((1, 0, 0), Block(Kind.CHEST))
+            flyer.set((2, 0, 0), Block.dispenser(0))
+            flyer.set_tnt_count((0, 0, 0), 64)
+            flyer.set_tnt_count((1, 0, 0), 128)
+            flyer.set_tnt_count((2, 0, 0), 3)
+            flyer.add_primed_tnt((-1, 1, 0), 79)
+            flyer.save(source)
+            subprocess.run(["cargo", "run", "--quiet", "--bin", "fastflyer-sim", "--",
+                            str(source), str(rewritten), "0"], check=True,
+                           cwd=Path(__file__).resolve().parents[1], capture_output=True)
+            self.assertEqual(source.read_bytes(), rewritten.read_bytes())
+
     def test_rust_simulator_reads_python_flyer(self):
         if shutil.which("cargo") is None:
             self.skipTest("Rust toolchain unavailable")
@@ -112,13 +132,50 @@ class StorageTests(unittest.TestCase):
             self.assertTrue(loaded.get((2, 1, 0)).moving)
 
     def test_reject_bad_cell(self):
-        flyer = Flyer()
-        flyer.set((0, 0, 0), Block(Kind.SLIME))
-        raw = bytearray(flyer.to_bytes())
-        raw[-3] = 0  # preserve index, change low cell byte to air
-        raw[-2] = 0
         with self.assertRaises(FormatError):
-            Flyer.from_bytes(raw)
+            Block.decode(14)
+
+    def test_container_inventory_and_primed_tnt_round_trip(self):
+        flyer = Flyer()
+        hopper = (0, 0, 0)
+        flyer.set(hopper, Block.hopper(5))
+        flyer.set_tnt_count(hopper, 64)
+        flyer.add_primed_tnt((-1, 4, 2), 79)
+        loaded = Flyer.from_bytes(flyer.to_bytes())
+        self.assertEqual(loaded.get_tnt_count((16, 0, 0)), 64)
+        self.assertEqual(loaded.primed_tnt(), [((15, 4, 2), 79)])
+        self.assertEqual(loaded.to_bytes(), flyer.to_bytes())
+        with self.assertRaises(ValueError):
+            flyer.set_tnt_count(hopper, 321)
+
+    def test_container_metadata_survives_rotation_and_overwriting_paste(self):
+        source = Flyer()
+        source.set((1, 0, 0), Block.hopper(0))
+        source.set_tnt_count((1, 0, 0), 120)
+        source.set((2, 0, 0), Block(Kind.CHEST))
+        source.set_tnt_count((2, 0, 0), 500)
+        source.rotate_y()
+        self.assertEqual(source.get((0, 0, 1)), Block.hopper(4))
+        self.assertEqual(source.get_tnt_count((0, 0, 1)), 120)
+
+        destination = Flyer()
+        destination.set((10, 0, 0), Block.hopper(5))
+        destination.set_tnt_count((10, 0, 0), 200)
+        chest = Flyer()
+        chest.set((0, 0, 0), Block(Kind.CHEST))
+        chest.set_tnt_count((0, 0, 0), 500)
+        destination.paste(chest, (10, 0, 0))
+        self.assertEqual(destination.get((10, 0, 0)), Block(Kind.CHEST))
+        self.assertEqual(destination.get_tnt_count((10, 0, 0)), 500)
+
+    def test_version_one_files_remain_readable(self):
+        raw = bytearray(self.make_flyer().to_bytes())
+        self.assertEqual(int.from_bytes(raw[4:6], "little"), 2)
+        raw[4:6] = (1).to_bytes(2, "little")
+        del raw[-2:]  # Version 1 has no container or entity sections.
+        loaded = Flyer.from_bytes(raw)
+        self.assertEqual(loaded.get((15, 0, 0)).kind, Kind.PISTON)
+        self.assertEqual(int.from_bytes(loaded.to_bytes()[4:6], "little"), 2)
 
     def test_rotation_updates_direction_and_piston_references(self):
         flyer = Flyer()

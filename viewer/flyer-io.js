@@ -1,4 +1,4 @@
-// Version-1 .flyer editing I/O. Coordinates in the editor may be signed;
+// Versioned .flyer editing I/O. Coordinates in the editor may be signed;
 // serialization shifts them to the nonnegative, chunk-aligned disk frame.
 
 const MAX_SAFE=BigInt(Number.MAX_SAFE_INTEGER);
@@ -30,7 +30,8 @@ export function parseFlyer(raw){
   };
   const position=()=>[varint(),varint(),varint()];
   if(String.fromCharCode(u8(),u8(),u8(),u8())!=='FFLY')throw Error('Not a .flyer file');
-  if(u16()!==1)throw Error('Unsupported .flyer version');
+  const version=u16();
+  if(version!==1&&version!==2)throw Error('Unsupported .flyer version');
   const phaseX=u8(),phaseZ=u8();
   need(8);const rngState=view.getBigUint64(offset,true);offset+=8;
   const pushLimit=varint();
@@ -40,6 +41,7 @@ export function parseFlyer(raw){
     const cx=varint(),cz=varint(),sy=varint(),count=varint();
     for(let j=0;j<count;j++){
       const index=u16(),cell=u16();
+      if(version===1&&(cell&15)>10)throw Error('Version-one flyer uses an unknown block kind');
       const x=cx*16+(index&15),y=sy*16+(index>>8),z=cz*16+((index>>4)&15);
       if(![x,y,z].every(Number.isSafeInteger))throw Error('This flyer has coordinates too large for browser editing.');
       cells.set(`${x},${y},${z}`,cell);
@@ -52,13 +54,37 @@ export function parseFlyer(raw){
     for(let j=0;j<count;j++)members.push(position().join(','));
     pistonLists.set(owner,members);
   }
+  const containers=new Map(),primedTnt=[];
+  if(version>=2){
+    const capacities={11:320,12:1728,13:576},count=varint();let previous=null;
+    for(let i=0;i<count;i++){
+      const pos=position(),id=pos.join(','),tntCount=varint(),cooldown=u8(),powered=u8();
+      const kind=(cells.get(id)||0)&15;
+      if(previous&&compare(coord(previous),pos)>=0)throw Error('Invalid container ordering');
+      if(!capacities[kind]||tntCount>capacities[kind]||cooldown>8||powered>1||
+         (powered&&kind!==13)||
+         (!tntCount&&!cooldown&&!powered))throw Error('Invalid container state');
+      previous=id;containers.set(id,{tntCount,cooldown,powered:!!powered});
+    }
+    const entityCount=varint();let previousEntity=null;
+    for(let i=0;i<entityCount;i++){
+      const entity={position:position(),fuse:u8()},id=entity.position.join(',');
+      const order=[...entity.position,entity.fuse];
+      if(entity.fuse<1||entity.fuse>80||
+         (previousEntity&&compare(previousEntity.slice(0,3),entity.position)>0)||
+         (previousEntity&&compare(previousEntity.slice(0,3),entity.position)===0&&previousEntity[3]>entity.fuse))
+        throw Error('Invalid primed TNT entity');
+      previousEntity=order;primedTnt.push(entity);
+    }
+  }
   if(offset!==bytes.length)throw Error('Unexpected trailing .flyer data');
-  return {phaseX,phaseZ,rngState,pushLimit,cells,pistonLists};
+  return {phaseX,phaseZ,rngState,pushLimit,cells,pistonLists,containers,primedTnt};
 }
 
 export function serializeFlyer(flyer){
   const positions=[...flyer.cells.keys(),...flyer.pistonLists.keys(),
-    ...[...flyer.pistonLists.values()].flat()];
+    ...[...flyer.pistonLists.values()].flat(),...[...(flyer.containers||new Map()).keys()],
+    ...(flyer.primedTnt||[]).map(entity=>entity.position.join(','))];
   const mins=[Infinity,Infinity,Infinity];
   for(const key of positions){const values=coord(key);for(let i=0;i<3;i++)mins[i]=Math.min(mins[i],values[i]);}
   if(!positions.length)mins.fill(0);
@@ -83,7 +109,7 @@ export function serializeFlyer(flyer){
   };
   const position=values=>values.forEach(varint);
   [...'FFLY'].forEach(char=>u8(char.charCodeAt(0)));
-  u16(1);u8(flyer.phaseX);u8(flyer.phaseZ);
+  u16(2);u8(flyer.phaseX);u8(flyer.phaseZ);
   for(let i=0;i<8;i++)u8(Number((flyer.rngState>>(8n*BigInt(i)))&255n));
   varint(flyer.pushLimit);
   const sortedSections=[...sections].sort((a,b)=>compare(coord(a[0]),coord(b[0])));
@@ -99,6 +125,26 @@ export function serializeFlyer(flyer){
     if(members.length>flyer.pushLimit)throw Error('Piston list exceeds push limit');
     position(moved(owner));varint(members.length);
     for(const member of members.map(moved).sort(compare))position(member);
+  }
+  const capacities={11:320,12:1728,13:576};
+  const containers=[...(flyer.containers||new Map())].sort((a,b)=>compare(moved(a[0]),moved(b[0])));
+  varint(containers.length);
+  for(const [id,state] of containers){
+    const kind=(flyer.cells.get(id)||0)&15;
+    if(!capacities[kind]||!Number.isInteger(state.tntCount)||state.tntCount<0||
+       state.tntCount>capacities[kind]||!Number.isInteger(state.cooldown)||
+       state.cooldown<0||state.cooldown>8||typeof state.powered!=='boolean'||
+       (state.powered&&kind!==13)||
+       (!state.tntCount&&!state.cooldown&&!state.powered))
+      throw Error('Invalid container state');
+    position(moved(id));varint(state.tntCount);u8(state.cooldown);u8(Number(state.powered));
+  }
+  const entities=[...(flyer.primedTnt||[])].map(entity=>({position:moved(entity.position.join(',')),fuse:entity.fuse}))
+    .sort((a,b)=>compare(a.position,b.position)||a.fuse-b.fuse);
+  varint(entities.length);
+  for(const entity of entities){
+    if(!Number.isInteger(entity.fuse)||entity.fuse<1||entity.fuse>80)throw Error('Invalid primed TNT fuse');
+    position(entity.position);u8(entity.fuse);
   }
   return {bytes:new Uint8Array(bytes),shift};
 }

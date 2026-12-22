@@ -35,6 +35,15 @@ Useful editor operations include `get`, `set`, `remove`, `replace`, `fill_box`,
 `set()` inside one `fill_box()` call does not add to the `set` count. Counters
 are never included in saved flyers.
 
+The browser editor also supports TNT inventories for chests, hoppers, and
+dispensers: place a container in Edit mode, then set its TNT count in the
+Container contents panel. The Python API provides `Block.hopper(direction)`,
+`Block.dispenser(direction)`, `Block(Kind.CHEST)`, and
+`flyer.set_tnt_count(pos, count)`. Version-2 files preserve inventories and
+primed-TNT fuses; version-1 files remain readable, but older version-1-only
+editors cannot open files saved by this version. TNT blast damage and entity
+movement are not simulated yet.
+
 Rust example:
 
 ```rust

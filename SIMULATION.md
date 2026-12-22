@@ -1,8 +1,35 @@
 # Simulation rules implemented
 
-`Flyer::tick()` performs one power stage, then one piston stage. It returns a
-`TickReport` with counts. It uses the state already present in the flyer; it
-does not validate whether a loaded arrangement is reachable in Minecraft.
+`Flyer::tick()` performs container/TNT updates, one power stage, then one piston
+stage. It returns a `TickReport` with counts. It uses the state already present
+in the flyer; it does not validate whether a loaded arrangement is reachable
+in Minecraft.
+
+## Chests, hoppers, dispensers, and TNT
+
+The editor can place chests, hoppers, and dispensers. Their contents are
+configured in the **Container contents** panel while editing. For this first
+iteration, inventories contain TNT only; item counts use the vanilla stack
+limit of 64, with 27 chest slots, 5 hopper slots, or 9 dispenser slots.
+Individual slot layout is not stored. Container blocks are immovable by
+pistons.
+
+A stationary hopper points toward its output, takes input from the block
+directly above, and can transfer TNT between any of the three container types.
+Output is attempted before input. A successful transfer moves one TNT and
+starts an eight-tick cooldown on the hopper performing the transfer. A powered
+hopper is locked. The simulator does not pick up dropped item entities. When
+several hoppers are ready in one tick, they are processed in coordinate order
+for deterministic results.
+
+A dispenser fires on a rising signal from an adjacent redstone block or rod,
+or an adjacent powered observer facing the dispenser. It consumes one TNT and
+creates a primed-TNT entity in the block in front of it with an 80-tick fuse.
+The dispenser does not fire repeatedly while the signal remains on. Primed TNT
+does not move and does not damage blocks in this iteration; when its fuse
+expires it is removed and `TickReport::tnt_detonations` is incremented. This
+keeps inventory and timing available for future blast modeling without
+claiming explosion behavior is simulated yet.
 
 ## Power stage
 
@@ -50,7 +77,7 @@ face neighbours that it sticks to. Slime and honey do not stick to each other;
 neither sticks to glazed terracotta. Any immovable neighbour is skipped by
 adhesion. Immovable destinations fail the move. The initiating piston is
 immovable and nonsticky for its own move. Other immovable blocks are moving
-blocks, piston arms, and pistons in states 1, 2, or 3. Each source counts once
+blocks, piston arms, hoppers, chests, dispensers, and pistons in states 1, 2, or 3. Each source counts once
 toward `push_limit`; the initiating piston and its arm do not count.
 
 The search repeats until no new blocks appear. If it fails, extension remains

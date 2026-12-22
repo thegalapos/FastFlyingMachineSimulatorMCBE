@@ -1,4 +1,4 @@
-"""Editing and version-1 disk storage for Bedrock flying machines."""
+"""Editing and versioned disk storage for Bedrock flying machines."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Callable, Iterable, Iterator
 
 Coord = tuple[int, int, int]
 MAGIC = b"FFLY"
-VERSION = 1
+VERSION = 2
 U64_MAX = (1 << 64) - 1
 I64_MAX = (1 << 63) - 1
 
@@ -35,9 +35,18 @@ class Kind(IntEnum):
     ROD = 8
     PISTON = 9
     PISTON_ARM = 10
+    HOPPER = 11
+    CHEST = 12
+    DISPENSER = 13
 
 
 DIRECTIONS = ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))
+CONTAINER_CAPACITY = {
+    Kind.HOPPER: 5 * 64,
+    Kind.CHEST: 27 * 64,
+    Kind.DISPENSER: 9 * 64,
+}
+TNT_FUSE_TICKS = 80
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +73,8 @@ class Block:
             raise ValueError("direction must be 0..5")
         if not 0 <= self.state <= 3:
             raise ValueError("piston state must be 0..3")
-        if kind not in (Kind.OBSERVER, Kind.ROD, Kind.PISTON) and self.direction:
+        if kind not in (Kind.OBSERVER, Kind.ROD, Kind.PISTON,
+                        Kind.HOPPER, Kind.DISPENSER) and self.direction:
             raise ValueError("this block has no direction")
         if kind != Kind.OBSERVER and self.powered:
             raise ValueError("only observers have powered state")
@@ -84,6 +94,14 @@ class Block:
                state: int = 0, moving: bool = False) -> Block:
         return cls(Kind.PISTON, moving=moving, direction=direction,
                    sticky=sticky, angry=angry, state=state)
+
+    @classmethod
+    def hopper(cls, direction: int, moving: bool = False) -> Block:
+        return cls(Kind.HOPPER, moving=moving, direction=direction)
+
+    @classmethod
+    def dispenser(cls, direction: int, moving: bool = False) -> Block:
+        return cls(Kind.DISPENSER, moving=moving, direction=direction)
 
     def encode(self) -> int:
         cell = int(self.kind) | (int(self.moving) << 4)
@@ -120,6 +138,11 @@ class Block:
                 return cls.rod(direction, moving)
             if kind == Kind.PISTON:
                 return cls.piston(direction, bit8, angry, state, moving)
+            if kind in (Kind.HOPPER, Kind.DISPENSER):
+                if bit8 or angry or state:
+                    raise FormatError("container has unsupported state bits")
+                return (cls.hopper(direction, moving) if kind == Kind.HOPPER
+                        else cls.dispenser(direction, moving))
             if direction or bit8 or angry or state:
                 raise FormatError("plain block has unsupported state bits")
             return cls(kind, moving=moving)
@@ -174,6 +197,8 @@ class Flyer:
         self.push_limit = push_limit
         self._cells: dict[Coord, Block] = {}
         self._piston_blocks: dict[Coord, tuple[Coord, ...]] = {}
+        self._containers: dict[Coord, tuple[int, int, bool]] = {}
+        self._primed_tnt: list[tuple[Coord, int]] = []
         self._successful_calls: Counter[str] = Counter()
         self._failed_calls: Counter[str] = Counter()
         self._call_depth = 0
@@ -193,9 +218,21 @@ class Flyer:
         pos = _coord(pos)
         if not isinstance(block, Block):
             raise TypeError("block must be a Block")
+        previous = self._cells.get(pos)
+        inventory = self._containers.get(pos, (0, 0, False))
+        if block.kind in CONTAINER_CAPACITY and inventory[0] > CONTAINER_CAPACITY[block.kind]:
+            raise ValueError("container inventory exceeds the new block capacity")
         self._cells[pos] = block
         if block.kind != Kind.PISTON:
             self._piston_blocks.pop(pos, None)
+        if block.kind not in CONTAINER_CAPACITY:
+            self._containers.pop(pos, None)
+        elif previous is None or previous.kind not in CONTAINER_CAPACITY:
+            self._containers.pop(pos, None)
+        elif inventory != (0, 0, False):
+            self._containers[pos] = inventory
+        else:
+            self._containers.pop(pos, None)
 
     @_counted
     def get(self, pos: Coord) -> Block | None:
@@ -205,7 +242,39 @@ class Flyer:
     def remove(self, pos: Coord) -> Block | None:
         pos = _coord(pos)
         self._piston_blocks.pop(pos, None)
+        self._containers.pop(pos, None)
         return self._cells.pop(pos, None)
+
+    @_counted
+    def set_tnt_count(self, pos: Coord, count: int) -> None:
+        pos = _coord(pos)
+        block = self._cells.get(pos)
+        if block is None or block.kind not in CONTAINER_CAPACITY:
+            raise ValueError("coordinate must contain a chest, hopper, or dispenser")
+        if type(count) is not int or not 0 <= count <= CONTAINER_CAPACITY[block.kind]:
+            raise ValueError("TNT count exceeds this container's capacity")
+        _, cooldown, powered = self._containers.get(pos, (0, 0, False))
+        state = (count, cooldown, powered)
+        if state == (0, 0, False):
+            self._containers.pop(pos, None)
+        else:
+            self._containers[pos] = state
+
+    @_counted
+    def get_tnt_count(self, pos: Coord) -> int:
+        pos = _coord(pos)
+        return self._containers.get(pos, (0, 0, False))[0]
+
+    @_counted
+    def add_primed_tnt(self, pos: Coord, fuse: int = TNT_FUSE_TICKS) -> None:
+        pos = _coord(pos)
+        if type(fuse) is not int or not 1 <= fuse <= TNT_FUSE_TICKS:
+            raise ValueError("TNT fuse must be 1..80 ticks")
+        self._primed_tnt.append((pos, fuse))
+
+    @_counted
+    def primed_tnt(self) -> list[tuple[Coord, int]]:
+        return sorted(self._primed_tnt)
 
     @_counted
     def set_piston_blocks(self, piston: Coord, blocks: Iterable[Coord]) -> None:
@@ -294,17 +363,22 @@ class Flyer:
         self._cells = {shift(pos): block for pos, block in self._cells.items()}
         self._piston_blocks = {shift(pos): tuple(shift(p) for p in blocks)
                                for pos, blocks in self._piston_blocks.items()}
+        self._containers = {shift(pos): state for pos, state in self._containers.items()}
+        self._primed_tnt = [(shift(pos), fuse) for pos, fuse in self._primed_tnt]
 
     def _transform(self, point: Callable[[Coord], Coord],
                    direction: Callable[[int], int]) -> None:
         transformed = {}
         for pos, block in self._cells.items():
-            if block.kind in (Kind.OBSERVER, Kind.ROD, Kind.PISTON):
+            if block.kind in (Kind.OBSERVER, Kind.ROD, Kind.PISTON,
+                              Kind.HOPPER, Kind.DISPENSER):
                 block = replace(block, direction=direction(block.direction))
             transformed[point(pos)] = block
         self._cells = transformed
         self._piston_blocks = {point(pos): tuple(sorted(point(p) for p in blocks))
                                for pos, blocks in self._piston_blocks.items()}
+        self._containers = {point(pos): state for pos, state in self._containers.items()}
+        self._primed_tnt = [(point(pos), fuse) for pos, fuse in self._primed_tnt]
 
     @_counted
     def rotate_y(self, quarter_turns: int = 1) -> None:
@@ -340,6 +414,11 @@ class Flyer:
             min(a[i], b[i]) <= pos[i] <= max(a[i], b[i]) for i in range(3))}
         result._piston_blocks = {pos: members for pos, members in self._piston_blocks.items()
                                  if pos in result._cells}
+        result._containers = {pos: state for pos, state in self._containers.items()
+                              if pos in result._cells}
+        result._primed_tnt = [(pos, fuse) for pos, fuse in self._primed_tnt
+                              if all(min(a[i], b[i]) <= pos[i] <= max(a[i], b[i])
+                                     for i in range(3))]
         return result
 
     @_counted
@@ -354,14 +433,26 @@ class Flyer:
             raise ValueError("paste would overwrite existing blocks")
         if any(len(members) > self.push_limit for members in other._piston_blocks.values()):
             raise ValueError("pasted piston list exceeds destination push limit")
+        for pos, state in other._containers.items():
+            kind = other._cells[pos].kind
+            if state[0] > CONTAINER_CAPACITY[kind]:
+                raise ValueError("pasted inventory exceeds destination container capacity")
         # Snapshot first so pasting a flyer into itself works.
         cells = [(shift(pos), block) for pos, block in other._cells.items()]
         extras = [(shift(pos), tuple(shift(p) for p in members))
                   for pos, members in other._piston_blocks.items()]
+        containers = [(shift(pos), state) for pos, state in other._containers.items()]
+        entities = [(shift(pos), fuse) for pos, fuse in other._primed_tnt]
+        for pos, _ in cells:
+            if pos in self._cells:
+                self._containers.pop(pos, None)
         for pos, block in cells:
             self.set(pos, block)
+        for pos, state in containers:
+            self._containers[pos] = state
         for pos, members in extras:
             self.set_piston_blocks(pos, members)
+        self._primed_tnt.extend(entities)
 
     @_counted
     def diff(self, other: Flyer) -> dict[str, list[Coord]]:
@@ -370,17 +461,34 @@ class Flyer:
         before, after = set(self._cells), set(other._cells)
         common = before & after
         changed = {pos for pos in common if self._cells[pos] != other._cells[pos]
-                   or self._piston_blocks.get(pos, ()) != other._piston_blocks.get(pos, ())}
+                   or self._piston_blocks.get(pos, ()) != other._piston_blocks.get(pos, ())
+                   or self._containers.get(pos, (0, 0, False))
+                   != other._containers.get(pos, (0, 0, False))}
+        entities_before = Counter(self._primed_tnt)
+        entities_after = Counter(other._primed_tnt)
+        entity_positions = {pos for pos, _ in entities_before.keys() | entities_after.keys()}
+        for pos in entity_positions:
+            before = Counter({fuse: count for (entity_pos, fuse), count in entities_before.items()
+                              if entity_pos == pos})
+            after = Counter({fuse: count for (entity_pos, fuse), count in entities_after.items()
+                             if entity_pos == pos})
+            if before != after:
+                changed.add(pos)
         return {"added": sorted(after - before), "removed": sorted(before - after),
                 "changed": sorted(changed)}
 
-    def _normalized(self) -> tuple[dict[Coord, Block], dict[Coord, tuple[Coord, ...]]]:
+    def _normalized(self) -> tuple[
+            dict[Coord, Block], dict[Coord, tuple[Coord, ...]],
+            dict[Coord, tuple[int, int, bool]], list[tuple[Coord, int]]]:
         coords = list(self._cells)
+        coords.extend(self._containers)
+        coords.extend(pos for pos, _ in self._primed_tnt)
         for owner, members in self._piston_blocks.items():
             coords.append(owner)
             coords.extend(members)
+        coords.extend(pos for pos, _ in self._primed_tnt)
         if not coords:
-            return {}, {}
+            return {}, {}, {}, []
         mins = [min(pos[i] for pos in coords) for i in range(3)]
         shifts = (-(mins[0] // 16) * 16, -mins[1], -(mins[2] // 16) * 16)
         def move(pos: Coord) -> Coord:
@@ -391,13 +499,16 @@ class Flyer:
         cells = {move(pos): block for pos, block in self._cells.items()}
         extras = {move(pos): tuple(sorted(move(member) for member in members))
                   for pos, members in self._piston_blocks.items()}
-        return cells, extras
+        containers = {move(pos): state for pos, state in self._containers.items()}
+        entities = sorted((move(pos), fuse) for pos, fuse in self._primed_tnt)
+        return cells, extras, containers, entities
 
     @_counted
     def canonicalize(self) -> Flyer:
-        cells, extras = self._normalized()
+        cells, extras, containers, entities = self._normalized()
         flyer = Flyer(self.phase_x, self.phase_z, self.rng_state, self.push_limit)
         flyer._cells, flyer._piston_blocks = cells, extras
+        flyer._containers, flyer._primed_tnt = containers, entities
         return flyer
 
     @_counted
@@ -410,6 +521,19 @@ class Flyer:
                 problems.append(f"{owner}: piston list exceeds push limit")
             if len(set(members)) != len(members):
                 problems.append(f"{owner}: piston list has duplicates")
+        for pos, (count, cooldown, powered) in self._containers.items():
+            block = self._cells.get(pos)
+            if block is None or block.kind not in CONTAINER_CAPACITY:
+                problems.append(f"{pos}: inventory has no container")
+            elif not 0 <= count <= CONTAINER_CAPACITY[block.kind]:
+                problems.append(f"{pos}: TNT count exceeds container capacity")
+            if (not 0 <= cooldown <= 8
+                    or (cooldown > 0 and block is not None and block.kind != Kind.HOPPER)
+                    or type(powered) is not bool
+                    or (powered and block is not None and block.kind != Kind.DISPENSER)):
+                problems.append(f"{pos}: invalid container state")
+        if any(not 1 <= fuse <= TNT_FUSE_TICKS for _, fuse in self._primed_tnt):
+            problems.append("primed TNT fuse must be 1..80 ticks")
         return problems
 
     @_counted
@@ -433,7 +557,7 @@ class Flyer:
         problems = self.validate()
         if problems:
             raise ValueError("; ".join(problems))
-        cells, extras = self._normalized()
+        cells, extras, containers, entities = self._normalized()
         sections: dict[tuple[int, int, int], list[tuple[int, int]]] = {}
         for (x, y, z), block in cells.items():
             key = (x // 16, z // 16, y // 16)
@@ -459,6 +583,18 @@ class Flyer:
             for pos in members:
                 for number in pos:
                     data.extend(_varint(number))
+        data.extend(_varint(len(containers)))
+        for pos in sorted(containers):
+            for number in pos:
+                data.extend(_varint(number))
+            count, cooldown, powered = containers[pos]
+            data.extend(_varint(count))
+            data.extend((cooldown, int(powered)))
+        data.extend(_varint(len(entities)))
+        for pos, fuse in entities:
+            for number in pos:
+                data.extend(_varint(number))
+            data.append(fuse)
         return bytes(data)
 
     @classmethod
@@ -467,7 +603,7 @@ class Flyer:
         if reader.take(4) != MAGIC:
             raise FormatError("invalid magic")
         version, phase_x, phase_z, rng_state = struct.unpack("<HBBQ", reader.take(12))
-        if version != VERSION:
+        if version not in (1, VERSION):
             raise FormatError(f"unsupported version {version}")
         try:
             flyer = cls(phase_x, phase_z, rng_state, reader.varint())
@@ -492,7 +628,10 @@ class Flyer:
                 previous_index = index
                 pos = (cx * 16 + (index & 15), sy * 16 + (index >> 8),
                        cz * 16 + ((index >> 4) & 15))
-                flyer._cells[pos] = Block.decode(cell)
+                block = Block.decode(cell)
+                if version == 1 and block.kind > Kind.PISTON_ARM:
+                    raise FormatError("version 1 contains an unknown block kind")
+                flyer._cells[pos] = block
         list_count = reader.varint()
         previous_owner = None
         for _ in range(list_count):
@@ -514,6 +653,37 @@ class Flyer:
             if flyer._cells.get(owner, None) is None or flyer._cells[owner].kind != Kind.PISTON:
                 raise FormatError("piston list owner has no piston")
             flyer._piston_blocks[owner] = tuple(members)
+        if version >= 2:
+            container_count = reader.varint()
+            previous_pos = None
+            for _ in range(container_count):
+                pos = (reader.varint(), reader.varint(), reader.varint())
+                if previous_pos is not None and pos <= previous_pos:
+                    raise FormatError("container states are not strictly sorted")
+                previous_pos = pos
+                block = flyer._cells.get(pos)
+                count, cooldown, powered = reader.varint(), reader.byte(), reader.byte()
+                if block is None or block.kind not in CONTAINER_CAPACITY:
+                    raise FormatError("container state has no container block")
+                if (count > CONTAINER_CAPACITY[block.kind] or cooldown > 8
+                        or (cooldown > 0 and block.kind != Kind.HOPPER) or powered > 1
+                        or (powered and block.kind != Kind.DISPENSER)):
+                    raise FormatError("invalid container state")
+                if (count, cooldown, bool(powered)) == (0, 0, False):
+                    raise FormatError("empty default container state must be omitted")
+                flyer._containers[pos] = (count, cooldown, bool(powered))
+            entity_count = reader.varint()
+            previous_entity = None
+            for _ in range(entity_count):
+                pos = (reader.varint(), reader.varint(), reader.varint())
+                fuse = reader.byte()
+                entity = (pos, fuse)
+                if previous_entity is not None and entity < previous_entity:
+                    raise FormatError("primed TNT entities are not sorted")
+                previous_entity = entity
+                if not 1 <= fuse <= TNT_FUSE_TICKS:
+                    raise FormatError("invalid primed TNT fuse")
+                flyer._primed_tnt.append(entity)
         if reader.remaining():
             raise FormatError("trailing bytes")
         flyer._successful_calls["load"] += 1
@@ -551,6 +721,15 @@ class Flyer:
                 {"piston": owner, "blocks": members}
                 for owner, members in sorted(self._piston_blocks.items())
             ],
+            "containers": [
+                {"position": pos, "tnt_count": state[0],
+                 "cooldown": state[1], "powered": state[2]}
+                for pos, state in sorted(self._containers.items())
+            ],
+            "primed_tnt": [
+                {"position": pos, "fuse": fuse}
+                for pos, fuse in sorted(self._primed_tnt)
+            ],
         }
         return json.dumps(data, indent=indent)
 
@@ -583,6 +762,9 @@ class _Reader:
         self.offset = end
         return chunk
 
+    def byte(self) -> int:
+        return self.take(1)[0]
+
     def varint(self) -> int:
         value = 0
         for index in range(10):
@@ -600,4 +782,7 @@ class _Reader:
         return len(self.raw) - self.offset
 
 
-__all__ = ["Block", "Coord", "DIRECTIONS", "Flyer", "FormatError", "Kind"]
+__all__ = [
+    "Block", "CONTAINER_CAPACITY", "Coord", "DIRECTIONS", "Flyer",
+    "FormatError", "Kind", "TNT_FUSE_TICKS",
+]

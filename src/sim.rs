@@ -28,6 +28,9 @@ pub struct TickReport {
     pub retractions_started: usize,
     pub retractions_finished: usize,
     pub blocks_moved: usize,
+    pub hopper_transfers: usize,
+    pub tnt_dispensed: usize,
+    pub tnt_detonations: usize,
 }
 
 /// One idealized +X input stroke. `input` is the occupied first block, not an
@@ -273,6 +276,7 @@ fn immovable(pos: Coord, block: Block, owner: Option<Coord>) -> bool {
     owner == Some(pos)
         || block.moving()
         || block.kind() == Kind::PistonArm
+        || matches!(block.kind(), Kind::Hopper | Kind::Chest | Kind::Dispenser)
         || (block.kind() == Kind::Piston && block.state() != 0)
 }
 
@@ -311,11 +315,11 @@ impl Flyer {
         tick: usize,
         mut prescribed: Option<&mut PrescribedTick<'_>>,
     ) -> Result<TickReport, Error> {
+        let mut report = TickReport::default();
+        self.tick_primed_tnt(&mut report);
+        self.tick_containers(&mut report)?;
         let powered = self.power_stage();
-        let mut report = TickReport {
-            powered_pistons: powered.len(),
-            ..TickReport::default()
-        };
+        report.powered_pistons = powered.len();
 
         // Moving pistons retain angry, including when they have no power.
         for (pos, block) in self.blocks() {
@@ -564,13 +568,7 @@ impl Flyer {
             let tail = buckets.last_mut().expect("tail event bucket exists");
             if !tail.is_empty() {
                 let state = prescribed.as_deref_mut().unwrap();
-                self.run_prescribed_moves(
-                    tail,
-                    &mut context,
-                    state,
-                    trace.as_deref_mut(),
-                    tick,
-                )?;
+                self.run_prescribed_moves(tail, &mut context, state, trace.as_deref_mut(), tick)?;
             }
         }
         if let Some(state) = prescribed.as_deref_mut() {
@@ -885,6 +883,142 @@ impl Flyer {
         powered
     }
 
+    fn is_redstone_powered(&self, target: Coord) -> bool {
+        for &direction in &DIRECTIONS {
+            let Some(source_pos) = offset(target, direction) else {
+                continue;
+            };
+            let Some(source) = self.get(source_pos) else {
+                continue;
+            };
+            if source.moving() {
+                continue;
+            }
+            if source.kind() == Kind::RedstoneBlock || source.kind() == Kind::Rod {
+                return true;
+            }
+            if source.kind() == Kind::Observer
+                && source.powered()
+                && offset(source_pos, DIRECTIONS[source.direction() as usize]) == Some(target)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn tick_primed_tnt(&mut self, report: &mut TickReport) {
+        let mut remaining = Vec::with_capacity(self.primed_tnt.len());
+        for mut entity in self.primed_tnt.drain(..) {
+            if entity.fuse == 1 {
+                report.tnt_detonations += 1;
+            } else {
+                entity.fuse -= 1;
+                remaining.push(entity);
+            }
+        }
+        self.primed_tnt = remaining;
+    }
+
+    fn tick_containers(&mut self, report: &mut TickReport) -> Result<(), Error> {
+        let blocks = self.blocks();
+        let mut processed_hoppers = HashSet::new();
+
+        for &(pos, block) in &blocks {
+            if block.kind() != Kind::Dispenser || block.moving() {
+                continue;
+            }
+            let mut state = self.container_state(pos);
+            let powered = self.is_redstone_powered(pos);
+            if powered && !state.powered && state.tnt_count > 0 {
+                state.tnt_count -= 1;
+                let spawn = offset(pos, DIRECTIONS[block.direction() as usize])
+                    .ok_or_else(|| Error::Format("dispenser position overflow".into()))?;
+                self.add_primed_tnt(crate::PrimedTnt {
+                    position: spawn,
+                    fuse: 80,
+                })?;
+                report.tnt_dispensed += 1;
+            }
+            state.powered = powered;
+            self.set_container_state(pos, state)?;
+        }
+
+        for &(pos, block) in &blocks {
+            if block.kind() != Kind::Hopper || block.moving() {
+                continue;
+            }
+            let mut state = self.container_state(pos);
+            if state.cooldown > 1 {
+                state.cooldown -= 1;
+                self.set_container_state(pos, state)?;
+                continue;
+            }
+            if state.cooldown == 1 {
+                state.cooldown = 0;
+                self.set_container_state(pos, state)?;
+            }
+            if self.is_redstone_powered(pos) || processed_hoppers.contains(&pos) {
+                continue;
+            }
+
+            let output = offset(pos, DIRECTIONS[block.direction() as usize]);
+            let input = offset(pos, DIRECTIONS[2]);
+            let transfer = output
+                .filter(|&target| target != pos)
+                .filter(|&target| {
+                    self.get(target).is_some_and(|candidate| {
+                        matches!(
+                            candidate.kind(),
+                            Kind::Hopper | Kind::Chest | Kind::Dispenser
+                        ) && !candidate.moving()
+                    })
+                })
+                .filter(|&target| {
+                    state.tnt_count > 0
+                        && self.container_state(target).tnt_count
+                            < crate::container_capacity(self.get(target).unwrap().kind())
+                })
+                .map(|target| (pos, target))
+                .or_else(|| {
+                    input
+                        .filter(|&source| source != pos)
+                        .filter(|&source| {
+                            self.get(source).is_some_and(|candidate| {
+                                matches!(
+                                    candidate.kind(),
+                                    Kind::Hopper | Kind::Chest | Kind::Dispenser
+                                ) && !candidate.moving()
+                            })
+                        })
+                        .filter(|&source| {
+                            self.container_state(source).tnt_count > 0
+                                && state.tnt_count < crate::container_capacity(Kind::Hopper)
+                        })
+                        .map(|source| (source, pos))
+                });
+
+            if let Some((source, target)) = transfer {
+                let mut source_state = self.container_state(source);
+                let mut target_state = self.container_state(target);
+                source_state.tnt_count -= 1;
+                target_state.tnt_count += 1;
+                if source == pos {
+                    source_state.cooldown = 8;
+                } else {
+                    state.cooldown = 8;
+                    target_state.cooldown = 8;
+                }
+                self.set_container_state(source, source_state)?;
+                self.set_container_state(target, target_state)?;
+                processed_hoppers.insert(source);
+                processed_hoppers.insert(target);
+                report.hopper_transfers += 1;
+            }
+        }
+        Ok(())
+    }
+
     /// Fixed-point closure over forward obstructions and six-face slime/honey
     /// adhesion. Immovable neighbors are not adhesive; immovable obstructions
     /// block the attempt. Glazed terracotta may be pushed by an obstruction,
@@ -974,13 +1108,14 @@ impl Flyer {
             let destination = offset(source, direction).expect("discovery checked destinations");
             let block = self.get(source).expect("discovery selected occupied block");
             let piston_list = self.piston_blocks(source).to_vec();
-            entries.push((source, destination, block, piston_list));
+            let container_state = self.container_state(source);
+            entries.push((source, destination, block, piston_list, container_state));
         }
-        for &(source, _, _, _) in &entries {
+        for &(source, _, _, _, _) in &entries {
             self.remove_indexed(source, context);
         }
         let mut destinations = Vec::with_capacity(entries.len());
-        for &(_, destination, block, _) in &entries {
+        for &(_, destination, block, _, _) in &entries {
             let moving = if block.kind() == Kind::Observer {
                 Block::observer(block.direction(), false, true)?
             } else {
@@ -989,7 +1124,10 @@ impl Flyer {
             self.place_indexed(destination, moving, context);
             destinations.push(destination);
         }
-        for &(_, destination, block, ref list) in &entries {
+        for &(_, destination, block, ref list, container_state) in &entries {
+            if container_state != crate::ContainerState::default() {
+                self.set_container_state(destination, container_state)?;
+            }
             if block.kind() == Kind::Piston && !list.is_empty() {
                 let translated = list
                     .iter()
@@ -1457,7 +1595,10 @@ mod tests {
             assert_eq!(stress.natural, expected);
             assert!(stress.schedule_seed.is_some());
             assert!(stress.actions.is_empty());
-            assert_eq!(regular.to_bytes().unwrap(), interleaved.flyer.to_bytes().unwrap());
+            assert_eq!(
+                regular.to_bytes().unwrap(),
+                interleaved.flyer.to_bytes().unwrap()
+            );
         }
         assert_eq!(regular_trace.to_json(), session_trace.to_json());
         assert_eq!(regular_trace.to_json(), interleaved_trace.to_json());
@@ -1759,7 +1900,10 @@ mod tests {
                 break;
             }
         }
-        assert!(found, "expected a deterministic intermediate event placement");
+        assert!(
+            found,
+            "expected a deterministic intermediate event placement"
+        );
     }
 
     #[test]
@@ -1773,7 +1917,8 @@ mod tests {
                 flyer.set(input, plain(Kind::Glass));
             }
             let moves = inputs.map(|input| PrescribedMove { input, max_load: 1 });
-            let mut first = PrescribedSession::new(Flyer::from_bytes(&flyer.to_bytes().unwrap()).unwrap());
+            let mut first =
+                PrescribedSession::new(Flyer::from_bytes(&flyer.to_bytes().unwrap()).unwrap());
             let mut second = PrescribedSession::new(flyer);
             let mut first_trace = first.new_trace();
             let mut second_trace = second.new_trace();
@@ -1788,12 +1933,22 @@ mod tests {
             assert_eq!(first_report.actions.len(), 2);
             assert_eq!(first_report.actions[0].id, 0);
             assert_eq!(first_report.actions[1].id, 1);
-            observed.insert(first_report.actions.iter().map(|action| action.input).collect::<Vec<_>>());
+            observed.insert(
+                first_report
+                    .actions
+                    .iter()
+                    .map(|action| action.input)
+                    .collect::<Vec<_>>(),
+            );
             if observed.len() == 2 {
                 break;
             }
         }
-        assert_eq!(observed.len(), 2, "both execution permutations should be reachable");
+        assert_eq!(
+            observed.len(),
+            2,
+            "both execution permutations should be reachable"
+        );
     }
 
     #[test]
@@ -1927,5 +2082,116 @@ mod tests {
             expected.sort();
             assert_eq!(actual, expected);
         }
+    }
+
+    #[test]
+    fn hopper_pulls_then_pushes_one_tnt_each_eight_ticks() {
+        let mut flyer = Flyer::with_defaults();
+        let source = Coord::new(0, 1, 0);
+        let hopper = Coord::new(0, 0, 0);
+        let target = Coord::new(1, 0, 0);
+        flyer.set(source, plain(Kind::Chest));
+        flyer.set(hopper, Block::hopper(0, false).unwrap());
+        flyer.set(target, plain(Kind::Chest));
+        flyer
+            .set_container_state(
+                source,
+                crate::ContainerState {
+                    tnt_count: 2,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        assert_eq!(flyer.tick().unwrap().hopper_transfers, 1);
+        assert_eq!(flyer.container_state(source).tnt_count, 1);
+        assert_eq!(flyer.container_state(source).cooldown, 0);
+        assert_eq!(flyer.container_state(hopper).tnt_count, 1);
+        for _ in 0..7 {
+            assert_eq!(flyer.tick().unwrap().hopper_transfers, 0);
+        }
+        assert_eq!(flyer.tick().unwrap().hopper_transfers, 1);
+        assert_eq!(flyer.container_state(hopper).tnt_count, 0);
+        assert_eq!(flyer.container_state(target).tnt_count, 1);
+        assert_eq!(flyer.container_state(target).cooldown, 0);
+    }
+
+    #[test]
+    fn hopper_pull_sets_cooldown_only_on_the_receiving_hopper() {
+        let mut flyer = Flyer::with_defaults();
+        let source = Coord::new(0, 1, 0);
+        let target = Coord::new(0, 0, 0);
+        flyer.set(source, Block::hopper(1, false).unwrap());
+        flyer.set(target, Block::hopper(0, false).unwrap());
+        flyer
+            .set_container_state(
+                source,
+                crate::ContainerState {
+                    tnt_count: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        assert_eq!(flyer.tick().unwrap().hopper_transfers, 1);
+        assert_eq!(flyer.container_state(source).tnt_count, 0);
+        assert_eq!(flyer.container_state(source).cooldown, 0);
+        assert_eq!(flyer.container_state(target).tnt_count, 1);
+        assert_eq!(flyer.container_state(target).cooldown, 8);
+    }
+
+    #[test]
+    fn dispenser_fires_on_power_edge_and_primes_tnt_for_eighty_ticks() {
+        let mut flyer = Flyer::with_defaults();
+        let dispenser = Coord::new(1, 0, 0);
+        flyer.set(dispenser, Block::dispenser(0, false).unwrap());
+        flyer.set(Coord::new(0, 0, 0), plain(Kind::RedstoneBlock));
+        flyer
+            .set_container_state(
+                dispenser,
+                crate::ContainerState {
+                    tnt_count: 2,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let report = flyer.tick().unwrap();
+        assert_eq!(report.tnt_dispensed, 1);
+        assert_eq!(flyer.container_state(dispenser).tnt_count, 1);
+        assert_eq!(
+            flyer.primed_tnt(),
+            &[crate::PrimedTnt {
+                position: Coord::new(2, 0, 0),
+                fuse: 80
+            }]
+        );
+        assert_eq!(flyer.tick().unwrap().tnt_dispensed, 0);
+        for _ in 0..78 {
+            assert_eq!(flyer.tick().unwrap().tnt_detonations, 0);
+        }
+        assert_eq!(flyer.tick().unwrap().tnt_detonations, 1);
+        assert!(flyer.primed_tnt().is_empty());
+    }
+
+    #[test]
+    fn pistons_cannot_move_container_blocks() {
+        let mut flyer = Flyer::with_defaults();
+        flyer.set(Coord::new(0, 0, 0), piston(0, false, false, 0, false));
+        flyer.set(Coord::new(0, -1, 0), Block::rod(0, false).unwrap());
+        flyer.set(Coord::new(1, 0, 0), plain(Kind::Chest));
+        flyer
+            .set_container_state(
+                Coord::new(1, 0, 0),
+                crate::ContainerState {
+                    tnt_count: 12,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let report = flyer.tick().unwrap();
+        assert_eq!(report.extension_failures, 1);
+        assert_eq!(flyer.get(Coord::new(1, 0, 0)).unwrap().kind(), Kind::Chest);
+        assert_eq!(flyer.container_state(Coord::new(1, 0, 0)).tnt_count, 12);
     }
 }

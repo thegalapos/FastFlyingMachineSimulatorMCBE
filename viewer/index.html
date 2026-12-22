@@ -66,6 +66,10 @@
         <label title="In Edit mode a change of the graph makes a flyer for it, which gets lighter while you watch"><input id="build" type="checkbox" checked>After every change</label>
         <div id="blocks" class="blocks" role="group" aria-label="Blocks that a new flyer may be made of"></div>
       </section>
+      <section id="container-settings" hidden><h2>Container contents</h2>
+        <p>For now, inventories contain TNT only. Hoppers transfer one TNT every 8 ticks.</p>
+        <div id="container-list"></div>
+      </section>
       <section><h2>Make lighter<output id="suggest-state"></output></h2>
         <div class="two">
           <button id="explore" type="button" disabled>Explore</button>
@@ -157,6 +161,7 @@
           </dl>
         </section>
         <section><h2>Edit the flyer</h2>
+          <p>Hoppers, chests and dispensers have TNT-only inventories in this first version. Set their counts in the Container contents panel. A dispenser primes TNT; the simulator counts down its fuse but does not yet move TNT or model its blast.</p>
           <dl>
             <dt><kbd>X</kbd></dt><dd>Edit or View</dd>
             <dt><kbd>1</kbd> to <kbd>0</kbd></dt><dd>Choose a block</dd>

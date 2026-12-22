@@ -1,13 +1,15 @@
-# FastFlyer file format, version 1
+# FastFlyer file format, version 2
 
 Files use the `.flyer` extension. All multibyte integers are little endian.
 Unsigned variable integers use seven payload bits per byte, with the high bit
 indicating another byte. Decoders reject overlong encodings and trailing data.
+Readers accept version 1 and 2; writers emit version 2.
+Older version-1-only readers cannot read files saved by version-2 writers.
 
 | Field | Encoding |
 | --- | --- |
 | Magic | four ASCII bytes `FFLY` |
-| Version | `u16`, currently 1 |
+| Version | `u16`, currently 2 |
 | X phase | `u8`, 0–15 |
 | Z phase | `u8`, 0–15 |
 | RNG state | `u64` |
@@ -16,6 +18,10 @@ indicating another byte. Decoders reject overlong encodings and trailing data.
 | Subchunks | as below, sorted by `(chunk_x, chunk_z, section_y)` |
 | Piston-list count | unsigned variable integer |
 | Piston lists | as below, sorted by piston coordinate `(x, y, z)` |
+| Container-state count | unsigned variable integer (version 2) |
+| Container states | as below, sorted by coordinate `(x, y, z)` |
+| Primed-TNT count | unsigned variable integer (version 2) |
+| Primed-TNT entities | as below, sorted by position then fuse |
 
 Each subchunk has `chunk_x`, `chunk_z`, and `section_y` as unsigned variable
 integers, then an unsigned variable integer occupied count. It then contains
@@ -30,22 +36,34 @@ so intermediate states can be represented. No member repeats within one list.
 The same member may occur in multiple lists. Empty lists are omitted. A list
 may have at most the file's push limit members.
 
+Each container state has its block coordinate, TNT count (unsigned variable
+integer), hopper cooldown (`u8`, 0–8), and dispenser powered state (`u8`, 0 or
+1). Only non-default states are stored. The coordinate must contain a hopper,
+chest, or dispenser; only hoppers may have a nonzero cooldown, and only
+dispensers may have `powered=1`. TNT counts are bounded by the container's
+item capacity: hopper 320, chest 1728, dispenser 576. Version 1 files have no
+container or entity sections.
+
+Each primed-TNT entity has its position and fuse (`u8`, 1–80 ticks). Multiple
+entities may share a position.
+
 Cell bits:
 
 | Bits | Meaning |
 | --- | --- |
-| 0–3 | Kind: 0 air, 1 slime, 2 honey, 3 smooth stone, 4 glass, 5 glazed terracotta, 6 redstone block, 7 observer, 8 rod, 9 piston, 10 piston arm |
+| 0–3 | Kind: 0 air, 1 slime, 2 honey, 3 smooth stone, 4 glass, 5 glazed terracotta, 6 redstone block, 7 observer, 8 rod, 9 piston, 10 piston arm, 11 hopper, 12 chest, 13 dispenser |
 | 4 | Moving, valid for every non-air kind |
-| 5–7 | Direction, for observer, rod, piston |
+| 5–7 | Direction, for observer, rod, piston, hopper, dispenser |
 | 8 | Observer powered / piston sticky |
 | 9 | Piston angry |
 | 10–11 | Piston state, 0–3 |
-| 12–15 | Reserved, zero in version 1 |
+| 12–15 | Reserved, zero |
 
 Directions are `0=+x, 1=-x, 2=+y, 3=-y, 4=+z, 5=-z`.
 Fields unused by a kind must be zero. Every combination of a piston's moving,
 direction, sticky, angry, and state fields is representable. No gameplay
-validity rules are applied by the storage layer.
+validity rules other than kind-specific stored state are applied by the storage
+layer.
 
 Coordinates in memory and in the Python editor may be negative. Saving shifts
 X and Z by multiples of 16 so the minimum of all stored coordinates and list

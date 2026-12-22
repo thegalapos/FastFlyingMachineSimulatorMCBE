@@ -10,12 +10,32 @@ import {mainRing,bodiesOf} from './view.js';
 import {flyersOf,usualCycle} from './estimate.js';
 import {read,write} from './text.js';
 import {suggest,SUGGESTERS,factsOf,randomChanges,describe} from './suggest.js';
-import {serializeFlyer,packLink,unpackLink} from '../flyer-io.js';
+import {serializeFlyer,parseFlyer,packLink,unpackLink} from '../flyer-io.js';
 
 const SLIME=1,HONEY=2,PISTON=9,ARM=10,MOVING=16;
 const piston=({sticky=false,direction=0,state=0}={})=>PISTON|direction<<5|(sticky?256:0)|state<<10;
 const flyer=(cells,lists={})=>({phaseX:0,phaseZ:0,rngState:0n,pushLimit:12,
-  cells:new Map(Object.entries(cells)),pistonLists:new Map(Object.entries(lists))});
+  cells:new Map(Object.entries(cells)),pistonLists:new Map(Object.entries(lists)),
+  containers:new Map(),primedTnt:[]});
+
+test('container TNT and primed entities survive browser file round trips',()=>{
+  const design=flyer({'0,0,0':12,'1,0,0':(11|5<<5)});
+  design.containers.set('0,0,0',{tntCount:128,cooldown:0,powered:false});
+  design.containers.set('1,0,0',{tntCount:3,cooldown:8,powered:false});
+  design.primedTnt.push({position:[-1,2,0],fuse:79});
+  const bytes=serializeFlyer(design).bytes,loaded=parseFlyer(bytes);
+  assert.equal(loaded.containers.get('16,0,0').tntCount,128);
+  assert.equal(loaded.containers.get('17,0,0').cooldown,8);
+  assert.deepEqual(loaded.primedTnt,[{position:[15,2,0],fuse:79}]);
+  assert.deepEqual(serializeFlyer(loaded).bytes,bytes);
+});
+
+test('version-one browser files still load',()=>{
+  const current=serializeFlyer(flyer({'0,0,0':SLIME})).bytes;
+  const legacy=current.slice(0,-2);
+  new DataView(legacy.buffer).setUint16(4,1,true);
+  assert.equal(parseFlyer(legacy).cells.get('0,0,0'),SLIME);
+});
 
 test('bodies are connected pieces of one material, named back to front',()=>{
   const {at,bodies,bodyOf}=identify(flyer({'5,0,0':SLIME,'6,0,0':SLIME,'7,0,0':HONEY,'0,0,0':SLIME,'1,0,0':piston(),'2,0,0':ARM}));

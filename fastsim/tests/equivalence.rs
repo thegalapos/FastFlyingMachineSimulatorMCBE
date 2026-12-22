@@ -27,6 +27,9 @@ fn same_state(a: &Flyer, b: &Flyer) -> Result<(), String> {
             return Err(format!("piston list at {pos:?} differs"));
         }
     }
+    if a.container_states() != b.container_states() || a.primed_tnt() != b.primed_tnt() {
+        return Err("container or primed TNT state differs".into());
+    }
     Ok(())
 }
 
@@ -34,10 +37,48 @@ fn check(path: &Path, ticks: usize) -> Result<(), String> {
     check_flyer(&Flyer::load(path).map_err(|e| e.to_string())?, ticks)
 }
 
+#[test]
+fn container_flyers_fall_back_to_reference_and_preserve_inventory() {
+    let mut original = Flyer::with_defaults();
+    let source = Coord::new(0, 1, 0);
+    let hopper = Coord::new(0, 0, 0);
+    original.set(source, fastflyer::Block::plain(Kind::Chest, false).unwrap());
+    original.set(hopper, fastflyer::Block::hopper(0, false).unwrap());
+    original.set(
+        Coord::new(1, 0, 0),
+        fastflyer::Block::plain(Kind::Chest, false).unwrap(),
+    );
+    original
+        .set_container_state(
+            source,
+            fastflyer::ContainerState {
+                tnt_count: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    original
+        .add_primed_tnt(fastflyer::PrimedTnt {
+            position: Coord::new(4, 0, 0),
+            fuse: 80,
+        })
+        .unwrap();
+
+    let mut reference = clone_flyer(&original);
+    let mut fast = FastFlyer::from_flyer(&original);
+    assert!(fast.window_size().is_none());
+    assert_eq!(reference.tick().unwrap(), fast.tick().unwrap());
+    same_state(&reference, &fast.to_flyer()).unwrap();
+}
+
 type TickResult = Result<TickReport, fastflyer::Error>;
 
 /// Traced reference tick versus diagnosed fast tick.
-fn traced_tick(reference: &mut Flyer, fast: &mut FastFlyer, tick: usize) -> Result<(TickResult, TickResult), String> {
+fn traced_tick(
+    reference: &mut Flyer,
+    fast: &mut FastFlyer,
+    tick: usize,
+) -> Result<(TickResult, TickResult), String> {
     let mut trace = fastflyer::debug::TickTrace::new(reference);
     let r = reference.tick_traced(&mut trace, tick);
     let mut expected = fastsim::Diagnostics::default();
@@ -90,7 +131,9 @@ fn check_flyer(original: &Flyer, ticks: usize) -> Result<(), String> {
 }
 
 fn flyers(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -112,7 +155,10 @@ fn run(dir: &str, ticks: usize) {
             scope.spawn(|| {
                 while let Some(p) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
                     if let Err(e) = check(p, ticks) {
-                        failures.lock().unwrap().push(format!("{}: {e}", p.display()));
+                        failures
+                            .lock()
+                            .unwrap()
+                            .push(format!("{}: {e}", p.display()));
                     }
                 }
             });
@@ -135,7 +181,13 @@ fn bank_flyers_match_reference() {
 /// Copy of `flyer` with coordinates mapped by `map` and the facing of
 /// observers, rods and pistons mapped by `dirs` (DIRECTIONS order).
 fn transformed(flyer: &Flyer, map: impl Fn(Coord) -> Coord, dirs: [u16; 6]) -> Flyer {
-    let mut out = Flyer::new(flyer.phase_x, flyer.phase_z, flyer.rng_state, flyer.push_limit).unwrap();
+    let mut out = Flyer::new(
+        flyer.phase_x,
+        flyer.phase_z,
+        flyer.rng_state,
+        flyer.push_limit,
+    )
+    .unwrap();
     let blocks = flyer.blocks();
     for &(pos, block) in &blocks {
         let mut cell = block.cell();
@@ -182,8 +234,14 @@ fn transformed_bank_flyers_match_reference() {
             }
         }
     }
-    assert!(failures.is_empty(), "{}", failures.join("
-"));
+    assert!(
+        failures.is_empty(),
+        "{}",
+        failures.join(
+            "
+"
+        )
+    );
 }
 
 /// The 80 standard RNG/phase sample cases, and push limits one below and
@@ -191,7 +249,11 @@ fn transformed_bank_flyers_match_reference() {
 #[test]
 fn sample_cases_and_push_limits_match_reference() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../flyers/bank");
-    let names = ["pl10/pulling_alternating.flyer", "pl12/human_tm_smol_3bps.flyer", "pl7/tm_7pl_2.5bps.flyer"];
+    let names = [
+        "pl10/pulling_alternating.flyer",
+        "pl12/human_tm_smol_3bps.flyer",
+        "pl7/tm_7pl_2.5bps.flyer",
+    ];
     let mut failures = Vec::new();
     for name in names {
         let base = Flyer::load(root.join(name)).unwrap();

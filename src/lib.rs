@@ -1,4 +1,4 @@
-//! Chunk-oriented storage and version-1 file I/O for Bedrock flying machines.
+//! Chunk-oriented storage and versioned file I/O for Bedrock flying machines.
 //! Storage and simulation for Bedrock flying machines.
 
 pub mod debug;
@@ -16,7 +16,7 @@ use std::fs;
 use std::path::Path;
 
 const MAGIC: &[u8; 4] = b"FFLY";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 
 #[derive(Debug)]
 pub enum Error {
@@ -71,6 +71,9 @@ pub enum Kind {
     Rod = 8,
     Piston = 9,
     PistonArm = 10,
+    Hopper = 11,
+    Chest = 12,
+    Dispenser = 13,
 }
 
 impl TryFrom<u16> for Kind {
@@ -88,8 +91,20 @@ impl TryFrom<u16> for Kind {
             8 => Ok(Self::Rod),
             9 => Ok(Self::Piston),
             10 => Ok(Self::PistonArm),
+            11 => Ok(Self::Hopper),
+            12 => Ok(Self::Chest),
+            13 => Ok(Self::Dispenser),
             _ => Err(invalid(format!("unknown block kind: {value}"))),
         }
+    }
+}
+
+pub const fn container_capacity(kind: Kind) -> u16 {
+    match kind {
+        Kind::Hopper => 320,
+        Kind::Chest => 1728,
+        Kind::Dispenser => 576,
+        _ => 0,
     }
 }
 
@@ -99,7 +114,10 @@ pub struct Block(u16);
 
 impl Block {
     pub fn plain(kind: Kind, moving: bool) -> Result<Self, Error> {
-        if matches!(kind, Kind::Observer | Kind::Rod | Kind::Piston) {
+        if matches!(
+            kind,
+            Kind::Observer | Kind::Rod | Kind::Piston | Kind::Hopper | Kind::Dispenser
+        ) {
             return Err(invalid("this kind requires a directional constructor"));
         }
         Ok(Self(kind as u16 | ((moving as u16) << 4)))
@@ -143,6 +161,21 @@ impl Block {
         ))
     }
 
+    pub fn hopper(direction: u8, moving: bool) -> Result<Self, Error> {
+        Self::container(Kind::Hopper, direction, moving)
+    }
+
+    pub fn dispenser(direction: u8, moving: bool) -> Result<Self, Error> {
+        Self::container(Kind::Dispenser, direction, moving)
+    }
+
+    fn container(kind: Kind, direction: u8, moving: bool) -> Result<Self, Error> {
+        Self::direction_check(direction)?;
+        Ok(Self(
+            kind as u16 | ((moving as u16) << 4) | ((direction as u16) << 5),
+        ))
+    }
+
     fn direction_check(direction: u8) -> Result<(), Error> {
         if direction > 5 {
             Err(invalid("direction must be 0..5"))
@@ -174,6 +207,11 @@ impl Block {
             Kind::Piston => {
                 if direction > 5 {
                     return Err(invalid("piston has invalid direction"));
+                }
+            }
+            Kind::Hopper | Kind::Dispenser => {
+                if direction > 5 || bit8 || angry || state != 0 {
+                    return Err(invalid("container has unsupported state bits"));
                 }
             }
             _ => {
@@ -303,7 +341,22 @@ pub struct Flyer {
     pub push_limit: u64,
     columns: BTreeMap<(i64, i64), ChunkColumn>,
     piston_blocks: BTreeMap<Coord, Vec<Coord>>,
+    containers: BTreeMap<Coord, ContainerState>,
+    primed_tnt: Vec<PrimedTnt>,
     occupied: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ContainerState {
+    pub tnt_count: u16,
+    pub cooldown: u8,
+    pub powered: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct PrimedTnt {
+    pub position: Coord,
+    pub fuse: u8,
 }
 
 impl Flyer {
@@ -318,6 +371,8 @@ impl Flyer {
             push_limit,
             columns: BTreeMap::new(),
             piston_blocks: BTreeMap::new(),
+            containers: BTreeMap::new(),
+            primed_tnt: Vec::new(),
             occupied: 0,
         })
     }
@@ -341,6 +396,48 @@ impl Flyer {
 
     pub fn occupied_count(&self) -> usize {
         self.occupied
+    }
+
+    pub fn container_state(&self, pos: Coord) -> ContainerState {
+        self.containers.get(&pos).copied().unwrap_or_default()
+    }
+
+    pub fn container_states(&self) -> &BTreeMap<Coord, ContainerState> {
+        &self.containers
+    }
+
+    pub fn set_container_state(&mut self, pos: Coord, state: ContainerState) -> Result<(), Error> {
+        let kind = self
+            .get(pos)
+            .map(Block::kind)
+            .filter(|kind| matches!(kind, Kind::Hopper | Kind::Chest | Kind::Dispenser))
+            .ok_or_else(|| invalid("coordinate must contain a container"))?;
+        if state.tnt_count > container_capacity(kind)
+            || state.cooldown > 8
+            || (state.cooldown > 0 && kind != Kind::Hopper)
+            || (state.powered && kind != Kind::Dispenser)
+        {
+            return Err(invalid("invalid container state"));
+        }
+        if state == ContainerState::default() {
+            self.containers.remove(&pos);
+        } else {
+            self.containers.insert(pos, state);
+        }
+        Ok(())
+    }
+
+    pub fn primed_tnt(&self) -> &[PrimedTnt] {
+        &self.primed_tnt
+    }
+
+    pub fn add_primed_tnt(&mut self, entity: PrimedTnt) -> Result<(), Error> {
+        if !(1..=80).contains(&entity.fuse) {
+            return Err(invalid("TNT fuse must be 1..80 ticks"));
+        }
+        self.primed_tnt.push(entity);
+        self.primed_tnt.sort_unstable();
+        Ok(())
     }
 
     fn address(pos: Coord) -> ((i64, i64), i64, usize) {
@@ -377,11 +474,19 @@ impl Flyer {
         if block.kind() != Kind::Piston {
             self.piston_blocks.remove(&pos);
         }
+        if !matches!(block.kind(), Kind::Hopper | Kind::Chest | Kind::Dispenser) {
+            self.containers.remove(&pos);
+        } else if old
+            .is_none_or(|old| !matches!(old.kind(), Kind::Hopper | Kind::Chest | Kind::Dispenser))
+        {
+            self.containers.remove(&pos);
+        }
         old
     }
 
     pub fn remove(&mut self, pos: Coord) -> Option<Block> {
         self.piston_blocks.remove(&pos);
+        self.containers.remove(&pos);
         let (column, section_y, index) = Self::address(pos);
         let chunk = self.columns.get_mut(&column)?;
         let section = chunk.sections.get_mut(&section_y)?;
@@ -468,6 +573,12 @@ impl Flyer {
                 include(member);
             }
         }
+        for entity in &self.primed_tnt {
+            include(entity.position);
+            for entity in &self.primed_tnt {
+                include(entity.position);
+            }
+        }
         let minimum = minimum.unwrap_or(Coord::new(0, 0, 0));
         (
             -((minimum.x as i128).div_euclid(16) * 16),
@@ -545,6 +656,36 @@ impl Flyer {
                 member.write(&mut output);
             }
         }
+        write_varint(&mut output, self.containers.len() as u64);
+        for (&pos, &state) in &self.containers {
+            let kind = self
+                .get(pos)
+                .map(Block::kind)
+                .filter(|kind| matches!(kind, Kind::Hopper | Kind::Chest | Kind::Dispenser))
+                .ok_or_else(|| invalid("container state has no container block"))?;
+            if state.tnt_count > container_capacity(kind)
+                || state.cooldown > 8
+                || (state.cooldown > 0 && kind != Kind::Hopper)
+                || (state.powered && kind != Kind::Dispenser)
+                || state == ContainerState::default()
+            {
+                return Err(invalid("invalid container state"));
+            }
+            normalize(pos)?.write(&mut output);
+            write_varint(&mut output, state.tnt_count as u64);
+            output.push(state.cooldown);
+            output.push(state.powered as u8);
+        }
+        let mut entities = self.primed_tnt.clone();
+        entities.sort_unstable_by_key(|entity| (entity.position, entity.fuse));
+        write_varint(&mut output, entities.len() as u64);
+        for entity in entities {
+            if !(1..=80).contains(&entity.fuse) {
+                return Err(invalid("TNT fuse must be 1..80 ticks"));
+            }
+            normalize(entity.position)?.write(&mut output);
+            output.push(entity.fuse);
+        }
         Ok(output)
     }
 
@@ -554,7 +695,7 @@ impl Flyer {
             return Err(invalid("invalid magic"));
         }
         let version = reader.u16()?;
-        if version != VERSION {
+        if !matches!(version, 1 | VERSION) {
             return Err(invalid(format!("unsupported version {version}")));
         }
         let phase_x = reader.byte()?;
@@ -600,7 +741,11 @@ impl Flyer {
                         .ok_or_else(|| invalid("Z coordinate overflow"))?,
                 }
                 .to_coord()?;
-                flyer.set(coordinate, Block::from_cell(cell)?);
+                let block = Block::from_cell(cell)?;
+                if version == 1 && (block.kind() as u16) > Kind::PistonArm as u16 {
+                    return Err(invalid("version 1 contains an unknown block kind"));
+                }
+                flyer.set(coordinate, block);
             }
         }
         let list_count = reader.varint()?;
@@ -631,6 +776,55 @@ impl Flyer {
                 members.push(disk_member.to_coord()?);
             }
             flyer.set_piston_blocks(owner, members)?;
+        }
+        if version >= 2 {
+            let container_count = reader.varint()?;
+            let mut previous_pos = None;
+            for _ in 0..container_count {
+                let disk_pos = DiskCoord::from_reader(&mut reader)?;
+                if previous_pos.is_some_and(|old| disk_pos <= old) {
+                    return Err(invalid("container states are not strictly sorted"));
+                }
+                previous_pos = Some(disk_pos);
+                let pos = disk_pos.to_coord()?;
+                let count = reader.varint()?;
+                let cooldown = reader.byte()?;
+                let powered = reader.byte()?;
+                if powered > 1 {
+                    return Err(invalid("invalid container state"));
+                }
+                let tnt_count =
+                    u16::try_from(count).map_err(|_| invalid("TNT count exceeds u16"))?;
+                flyer.set_container_state(
+                    pos,
+                    ContainerState {
+                        tnt_count,
+                        cooldown,
+                        powered: powered != 0,
+                    },
+                )?;
+                if flyer.container_state(pos) == ContainerState::default() {
+                    return Err(invalid("empty default container state must be omitted"));
+                }
+            }
+            let entity_count = reader.varint()?;
+            let entity_count = usize::try_from(entity_count)
+                .map_err(|_| invalid("too many primed TNT entities"))?;
+            if entity_count > raw.len().saturating_sub(reader.offset) / 4 {
+                return Err(invalid("truncated primed TNT list"));
+            }
+            let mut previous_entity = None;
+            for _ in 0..entity_count {
+                let entity = PrimedTnt {
+                    position: DiskCoord::from_reader(&mut reader)?.to_coord()?,
+                    fuse: reader.byte()?,
+                };
+                if previous_entity.is_some_and(|old| entity < old) {
+                    return Err(invalid("primed TNT entities are not sorted"));
+                }
+                previous_entity = Some(entity);
+                flyer.add_primed_tnt(entity)?;
+            }
         }
         if reader.offset != raw.len() {
             return Err(invalid("trailing bytes"));
@@ -760,5 +954,56 @@ mod tests {
         let mut original = flyer;
         let mut resumed = resumed;
         assert_eq!(original.next_random_u64(), resumed.next_random_u64());
+    }
+
+    #[test]
+    fn containers_and_primed_tnt_round_trip() {
+        let mut flyer = Flyer::with_defaults();
+        let hopper = Coord::new(-1, 0, 0);
+        flyer.set(hopper, Block::hopper(5, false).unwrap());
+        flyer
+            .set_container_state(
+                hopper,
+                ContainerState {
+                    tnt_count: 64,
+                    cooldown: 7,
+                    powered: false,
+                },
+            )
+            .unwrap();
+        flyer
+            .add_primed_tnt(PrimedTnt {
+                position: Coord::new(0, 4, 2),
+                fuse: 79,
+            })
+            .unwrap();
+        let encoded = flyer.to_bytes().unwrap();
+        let loaded = Flyer::from_bytes(&encoded).unwrap();
+        assert_eq!(loaded.to_bytes().unwrap(), encoded);
+        assert_eq!(
+            loaded.container_state(Coord::new(15, 0, 0)),
+            ContainerState {
+                tnt_count: 64,
+                cooldown: 7,
+                powered: false,
+            }
+        );
+        assert_eq!(
+            loaded.primed_tnt(),
+            &[PrimedTnt {
+                position: Coord::new(16, 4, 2),
+                fuse: 79,
+            }]
+        );
+    }
+
+    #[test]
+    fn version_one_files_remain_readable() {
+        let mut legacy = Flyer::with_defaults().to_bytes().unwrap();
+        legacy.truncate(legacy.len() - 2);
+        legacy[4..6].copy_from_slice(&1u16.to_le_bytes());
+        let loaded = Flyer::from_bytes(&legacy).unwrap();
+        assert_eq!(loaded.occupied_count(), 0);
+        assert_eq!(&loaded.to_bytes().unwrap()[4..6], &VERSION.to_le_bytes());
     }
 }

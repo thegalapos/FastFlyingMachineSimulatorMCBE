@@ -144,6 +144,9 @@ pub fn layout(flyer: &Flyer) -> Result<Layout, String> {
             Block::Glass => Kind::Glass,
             Block::GlazedTerracotta => Kind::Terracotta,
             Block::Piston | Block::PistonArm => continue,
+            Block::Hopper | Block::Chest | Block::Dispenser => {
+                return Err("container blocks are not supported by constructor import".into());
+            }
         };
         cells.push((i, kind));
     }

@@ -284,7 +284,6 @@ impl Grid {
     }
 }
 
-
 struct Fast {
     phase_x: i64,
     phase_z: i64,
@@ -507,6 +506,14 @@ pub fn clone_flyer(flyer: &Flyer) -> Flyer {
             }
         }
     }
+    for (&pos, &state) in flyer.container_states() {
+        copy.set_container_state(pos, state)
+            .expect("copied container state is valid");
+    }
+    for &entity in flyer.primed_tnt() {
+        copy.add_primed_tnt(entity)
+            .expect("copied primed TNT is valid");
+    }
     copy
 }
 
@@ -535,6 +542,13 @@ fn window(lo: Coord, hi: Coord, margins: [i64; 6]) -> Option<(Coord, Coord)> {
 impl Fast {
     fn from_flyer(flyer: &Flyer) -> Option<Self> {
         let blocks = flyer.blocks();
+        if !flyer.primed_tnt().is_empty()
+            || blocks.iter().any(|(_, block)| {
+                matches!(block.kind(), Kind::Hopper | Kind::Chest | Kind::Dispenser)
+            })
+        {
+            return None;
+        }
         let (lo, hi) = match blocks.first() {
             None => (Coord::new(0, 0, 0), Coord::new(0, 0, 0)),
             Some(&(first, _)) => blocks.iter().fold((first, first), |(lo, hi), &(p, _)| {
