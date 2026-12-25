@@ -2,7 +2,7 @@
 //! Successor of `flyers/WIP/experiments/research_runner.rs` with identical output
 //! formats; `screen` and `samples` now run cases in parallel (`--jobs N`).
 use fastflyer::{debug::TickTrace, Block, Coord, Flyer};
-use fastflyer_tools::{Result, min_x, kind_counts, Shape, signature, fast_kind_counts, label, power, Check, flyers_in, par_map_ordered, checked_run, sample_cases, default_jobs};
+use fastflyer_tools::{stress::stress_seed, Result, min_x, kind_counts, Shape, signature, fast_kind_counts, label, power, Check, flyers_in, par_map_ordered, checked_run, sample_cases, default_jobs};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
@@ -15,7 +15,37 @@ const USAGE: &str = "usage: fastflyer-research
   verify FILE [TICKS=10000] --period N --advance DX
   samples FILE --distance D --out CSV [--ticks 10000] [--jobs N]   (pass = clean and distance >= D)
   samples FILE --period N --advance DX --out CSV [--ticks 10000] [--jobs N]   (pass = exact recurrence)
-           add --period/--advance to --distance for the exact columns as extra information; --exact makes pass = exact";
+           add --period/--advance to --distance for the exact columns as extra information; --exact makes pass = exact
+  stress FILE [--seeds 1000] [--ticks 2000] [--jobs N]   (Markdown report over update-order seeds 1..=seeds)";
+
+fn stress(file: &str, seeds: usize, ticks: usize, jobs: usize) -> Result<()> {
+    let flyer = Flyer::load(file)?;
+    let cases: Vec<u64> = (1..=seeds as u64).collect();
+    let mut problems = Vec::new();
+    par_map_ordered(
+        &cases,
+        jobs,
+        |&seed| stress_seed(&flyer, seed, ticks).map_err(|e| format!("seed {seed}: {e}")),
+        |i, problem| {
+            problems.extend(problem.map(|p| (cases[i], p)));
+            Ok(())
+        },
+    )?;
+    let verdict = if problems.is_empty() { "PASS" } else { "FAIL" };
+    println!("## Stress test: {verdict}\n");
+    println!("- Flyer: `{file}`\n- Seeds: 1 to {seeds}\n- Ticks per seed: {ticks}");
+    println!("- Passed: {}/{seeds}\n- Failed: {}", seeds - problems.len(), problems.len());
+    if problems.is_empty() {
+        return Ok(());
+    }
+    println!("\n| Seed | Tick | Block coordinates (x, y, z) | Problem |\n|---|---|---|---|");
+    for (seed, p) in &problems {
+        let blocks: Vec<_> = p.blocks.iter().map(|c| format!("({}, {}, {})", c.x, c.y, c.z)).collect();
+        println!("| {seed} | {} | {} | {} |", p.tick, blocks.join(" "), p.what);
+    }
+    println!("\nTicks count from 0. Only the first problem of each seed is listed.");
+    Err("stress test failed".into())
+}
 
 fn run(file: &str, ticks: usize, period: usize, audit: bool) -> Result<()> {
     let loaded = Flyer::load(file)?;
@@ -390,6 +420,23 @@ fn main() -> Result<()> {
             }
             let jobs = o.jobs.unwrap_or_else(default_jobs);
             screen(&a[2], o.ticks.unwrap_or(160), o.out.as_deref(), jobs)?;
+        }
+        "stress" => {
+            let mut rest = a[3..].to_vec();
+            let mut seeds = 1000;
+            if let Some(i) = rest.iter().position(|s| s == "--seeds") {
+                seeds = rest.get(i + 1).ok_or("option requires a value")?.parse()?;
+                rest.drain(i..i + 2);
+            }
+            let o = options(&rest)?;
+            if o.period.is_some() || o.advance.is_some() || o.distance.is_some() || o.exact || o.out.is_some() {
+                return Err("stress only uses --seeds, --ticks and --jobs".into());
+            }
+            if seeds == 0 {
+                return Err("seeds must be positive".into());
+            }
+            let jobs = o.jobs.unwrap_or_else(default_jobs);
+            stress(&a[2], seeds, o.ticks.unwrap_or(2000), jobs)?;
         }
         "verify" => {
             let o = options(&a[3..])?;

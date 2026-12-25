@@ -16,7 +16,6 @@ from typing import Any, Iterable
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BANK_DIR = REPO_ROOT / "flyers" / "bank"
-EXPERIMENTS_DIR = REPO_ROOT / "flyers" / "WIP" / "experiments"
 
 _ROOT_TOOLS = {"fastflyer-sim", "fastflyer-bank-stats", "fastflyer-viewer"}
 _TOOLS_BIN_DIR = REPO_ROOT / "tools" / "src" / "bin"
