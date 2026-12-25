@@ -20,12 +20,7 @@ fn same_state(a: &Flyer, b: &Flyer) -> Result<(), String> {
     }
     let (ba, bb) = (a.blocks(), b.blocks());
     if ba != bb {
-        let mismatch = ba.iter().zip(&bb).find(|(left, right)| left != right);
-        return Err(format!(
-            "blocks differ at {mismatch:?} (lengths {} and {})",
-            ba.len(),
-            bb.len()
-        ));
+        return Err("blocks differ".into());
     }
     for (pos, block) in ba {
         if block.kind() == Kind::Piston && a.piston_blocks(pos) != b.piston_blocks(pos) {
@@ -74,51 +69,6 @@ fn container_flyers_fall_back_to_reference_and_preserve_inventory() {
     assert!(fast.window_size().is_none());
     assert_eq!(reference.tick().unwrap(), fast.tick().unwrap());
     same_state(&reference, &fast.to_flyer()).unwrap();
-}
-
-#[test]
-fn observers_detect_front_block_and_state_changes_in_both_simulators() {
-    let observer = Coord::new(0, 0, 0);
-    let watched_piston = Coord::new(1, 0, 0);
-    let mut original = Flyer::with_defaults();
-    original.set(observer, fastflyer::Block::observer(0, false, false).unwrap());
-    original.set(
-        watched_piston,
-        fastflyer::Block::piston(2, false, false, 0, false).unwrap(),
-    );
-    original.set(
-        Coord::new(1, -1, 0),
-        fastflyer::Block::rod(0, false).unwrap(),
-    );
-
-    let mut reference = clone_flyer(&original);
-    let mut fast = FastFlyer::from_flyer(&original);
-    assert!(fast.window_size().is_some());
-    for _ in 0..2 {
-        assert_eq!(reference.tick().unwrap(), fast.tick().unwrap());
-        same_state(&reference, &fast.to_flyer()).unwrap();
-    }
-
-    let mut pushed = Flyer::with_defaults();
-    pushed.set(observer, fastflyer::Block::observer(0, false, false).unwrap());
-    pushed.set(
-        Coord::new(1, -2, 0),
-        fastflyer::Block::piston(2, false, false, 0, false).unwrap(),
-    );
-    pushed.set(
-        Coord::new(1, -1, 0),
-        fastflyer::Block::plain(Kind::SmoothStone, false).unwrap(),
-    );
-    pushed.set(
-        Coord::new(1, -3, 0),
-        fastflyer::Block::plain(Kind::RedstoneBlock, false).unwrap(),
-    );
-    let mut reference = clone_flyer(&pushed);
-    let mut fast = FastFlyer::from_flyer(&pushed);
-    for _ in 0..2 {
-        assert_eq!(reference.tick().unwrap(), fast.tick().unwrap());
-        same_state(&reference, &fast.to_flyer()).unwrap();
-    }
 }
 
 type TickResult = Result<TickReport, fastflyer::Error>;

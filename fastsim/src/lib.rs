@@ -300,13 +300,10 @@ struct Fast {
     piston_ranges: Vec<((i64, i64), usize, usize)>,
     /// Every rod position, unordered; exact at the start of each tick.
     rods: Vec<Coord>,
-    /// Every observer position, unordered; exact at the start of each tick.
-    observers: Vec<Coord>,
     /// Positions where pistons and rods were placed during this tick. Every
     /// piston or rod present mid-tick is in `pistons`/`rods` or here.
     added_pistons: Vec<Coord>,
     added_rods: Vec<Coord>,
-    added_observers: Vec<Coord>,
     /// Observers that may be powered; reset by the next power stage.
     pulsed: Vec<Coord>,
     // Scratch buffers.
@@ -573,10 +570,8 @@ impl Fast {
             pistons: Vec::new(),
             piston_ranges: Vec::new(),
             rods: Vec::new(),
-            observers: Vec::new(),
             added_pistons: Vec::new(),
             added_rods: Vec::new(),
-            added_observers: Vec::new(),
             pulsed: Vec::new(),
             hard: Vec::new(),
             queue: Vec::new(),
@@ -678,7 +673,6 @@ impl Fast {
         match kind(cell) {
             PISTON => self.added_pistons.push(pos),
             ROD => self.added_rods.push(pos),
-            OBSERVER => self.added_observers.push(pos),
             _ => {}
         }
     }
@@ -766,19 +760,6 @@ impl Fast {
             self.added_rods.clear();
             self.rods.sort_unstable();
             self.rods.dedup();
-        }
-        let grid = &self.grid;
-        self.observers
-            .retain(|&p| kind(grid.get(p)) == OBSERVER);
-        if !self.added_observers.is_empty() {
-            for &p in &self.added_observers {
-                if kind(self.grid.get(p)) == OBSERVER {
-                    self.observers.push(p);
-                }
-            }
-            self.added_observers.clear();
-            self.observers.sort_unstable();
-            self.observers.dedup();
         }
     }
 
@@ -1052,46 +1033,8 @@ impl Fast {
         powered
     }
 
-    fn observer_snapshots(&self) -> Vec<(Coord, u16, u16)> {
-        self.observers
-            .iter()
-            .filter_map(|&pos| {
-                let i = self.grid.index(pos)?;
-                let cell = self.grid.cells[i] & !FLAGS;
-                if moving(cell) {
-                    return None;
-                }
-                let target = self.grid.cells[i.wrapping_add(self.grid.delta[direction(cell)])]
-                    & !FLAGS;
-                Some((pos, cell, target))
-            })
-            .collect()
-    }
-
-    fn update_observers(&mut self, snapshots: &[(Coord, u16, u16)]) {
-        for &(pos, before, observed_before) in snapshots {
-            if before & BIT8 != 0 {
-                continue;
-            }
-            let Some(i) = self.grid.index(pos) else {
-                continue;
-            };
-            let cell = self.grid.cells[i] & !FLAGS;
-            if kind(cell) != OBSERVER || moving(cell) || direction(cell) != direction(before) {
-                continue;
-            }
-            let target = self.grid.cells[i.wrapping_add(self.grid.delta[direction(cell)])]
-                & !FLAGS;
-            if target != observed_before && cell & BIT8 == 0 {
-                self.grid.cells[i] = cell | BIT8;
-                self.pulsed.push(pos);
-            }
-        }
-    }
-
     fn tick(&mut self) -> Result<TickReport, Error> {
         let _prof = prof::Prof::new(6);
-        let observers_at_start = self.observer_snapshots();
         let powered = self.power_stage();
         let mut report = TickReport {
             powered_pistons: powered,
@@ -1129,9 +1072,6 @@ impl Fast {
         );
         self.candidates = candidates;
         self.rebuild_indexes();
-        if result.is_ok() {
-            self.update_observers(&observers_at_start);
-        }
         result.map(|()| report)
     }
 
@@ -1445,7 +1385,7 @@ impl Fast {
             if crosses {
                 *self.chunk_count(destination) += 1;
             }
-            if matches!(kind(moved), PISTON | ROD | OBSERVER) {
+            if matches!(kind(moved), PISTON | ROD) {
                 self.note_placed(destination, moved);
             }
             // Sources are off the border, so a destination can only reach
