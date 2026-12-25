@@ -128,7 +128,10 @@ mod tests {
     #[test]
     fn a_flyer_that_never_moves_fails() {
         let mut flyer = Flyer::with_defaults();
-        flyer.set(Coord::new(3, 0, 0), Block::plain(Kind::Slime, false).unwrap());
+        flyer.set(
+            Coord::new(3, 0, 0),
+            Block::plain(Kind::Slime, false).unwrap(),
+        );
         let problem = stress_seed(&flyer, 1, 5).unwrap().unwrap();
         assert_eq!(problem.tick, 4);
         assert_eq!(problem.blocks, vec![Coord::new(3, 0, 0)]);
@@ -142,7 +145,10 @@ mod tests {
         flyer.set(piston, Block::piston(0, false, false, 0, false).unwrap());
         flyer.set(Coord::new(0, -1, 0), Block::rod(0, false).unwrap());
         flyer.push_limit = 0;
-        flyer.set(Coord::new(1, 0, 0), Block::plain(Kind::Slime, false).unwrap());
+        flyer.set(
+            Coord::new(1, 0, 0),
+            Block::plain(Kind::Slime, false).unwrap(),
+        );
         let problem = stress_seed(&flyer, 1, 5).unwrap().unwrap();
         assert_eq!(problem.tick, 0);
         // The simulator names the block that could not be moved.
