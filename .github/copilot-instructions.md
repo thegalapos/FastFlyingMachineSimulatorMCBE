@@ -1,3 +1,4 @@
 - Focus strictly on SIMULATION.md, FORMAT.md, src/sim.rs, fastsim/, fastflyer/, viewer/, and tests/.
 - Do not scan or modify flyers/ unless explicitly instructed.
 - Always verify changes by running cargo test --locked and cargo test --release --locked --manifest-path fastsim/Cargo.toml --target-dir target.
+- When simulation logic in src/sim.rs or fastsim/ changes, run python3 scripts/update_bank.py before opening a pull request.
