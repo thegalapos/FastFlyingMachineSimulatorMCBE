@@ -43,6 +43,22 @@ calculated from the stage's starting arrangement and cached until the next
 power stage. The cache is cleared when a piston moves. Finally, all observers
 are turned off, including moving observers.
 
+## Observers
+
+One simulator tick is one redstone tick (two game ticks). An observer's stored
+direction is its output (back); it watches the block on the opposite side.
+A stationary, unpowered observer whose watched cell is updated during a tick is
+powered at the end of that tick, so the next power stage consumes a one-tick
+pulse after a one-tick delay. Updates are:
+
+- a block moved into or out of the cell, including a piston arm;
+- a piston starting to extend or retract;
+- an observer turning off (so a watcher pulses one tick after its source);
+- a dispenser activating (rising signal, even if empty).
+
+Clearing `moving` flags, finishing a movement, the `angry` flag, container
+contents, and placing blocks are not updates.
+
 ## Piston stage and chunks
 
 All nonmoving, unpowered pistons have `angry` cleared before any piston update.
