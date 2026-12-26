@@ -20,13 +20,27 @@ events and watches the opposite side.
 
 ## Known impact
 
-- `fastsim/` does not implement front detection, so its equivalence test
-  `bank_flyers_match_reference` fails on 18 banked flyers. A mismatch does not
-  by itself mean the flyer stopped flying.
-- Three of those were compared over 1200 ticks:
-  `pl14/observer_only_3bps` and `pl16/crossfeed_compact` fly as before;
-  `pl11/eight_segments_30_11` stalls after moving 2 blocks.
-- The other mismatching flyers have not been checked for flight.
+- `fastsim/` implements the same front detection. Its state matched
+  `src/sim.rs` after every one of 4000 ticks on all 177 banked flyers.
+- Screen of the 177 flyers over 4000 ticks (saved RNG seed, distance measured
+  by minimum X, old rules against current): three travel a different distance.
+
+| Flyer (`flyers/bank/`) | Blocks moved, old → current | Update that causes it | Assessment |
+| --- | --- | --- | --- |
+| `pl11/eight_segments_30_11` | 1091 → 2 | A block moving out of the watched cell | Probably real Bedrock behavior |
+| `pl22/pull_twice_mmwmmw_ring12` | 1333 → 44 | An observer turning off | Suspected simulator timing error |
+| `pl32/pulling_only_3p57` | 1428 → 6 | An observer turning off | Suspected simulator timing error |
+
+Ignoring only the listed update in an experimental `fastsim` build restored
+the old distance. Neither verdict has been checked in game.
+
+- `pl11`: at tick 1 a piston leaves the cell watched by the observer at
+  (15,1,14). Its pulse holds the piston below extended when it should retract,
+  and movement stops by tick 12.
+- `pl22` has a loop of four observers, and `pl32` a facing pair, which are lit
+  at the same moment. They turn off together, each sees the other turn off, and
+  all light again for the next power stage. The pistons they feed never see a
+  gap in power. Real Bedrock observers may show an off period here.
 
 ## Bedrock target
 
@@ -58,3 +72,11 @@ Reference: [Minecraft Wiki - Observer](https://minecraft.wiki/w/Observer).
 5. Test changes to a container, dispenser, piston, fluid, and air in front.
    Record which changes pulse in the exact Bedrock version used; this is the
    main remaining scope uncertainty.
+6. (`pl11`) Point an observer at a block, with redstone dust behind the
+   observer. Push that block sideways out of the watched cell with a piston.
+   A pulse confirms the simulator; no pulse means it is wrong.
+7. (`pl22`, `pl32`) Put two observers facing each other on a slime structure so
+   that one piston push moves both together. Add redstone dust behind one and
+   record the screen. The simulator predicts steady power after the move. Any
+   regular off period means the simulator is wrong. Do not use a lamp: its
+   turn-off delay can hide a short gap.

@@ -71,6 +71,24 @@ fn container_flyers_fall_back_to_reference_and_preserve_inventory() {
     same_state(&reference, &fast.to_flyer()).unwrap();
 }
 
+/// Two facing observers form a clock, and a third watches one of them. A
+/// sticky piston behind the clock moves a fourth observer past a fifth.
+#[test]
+fn observer_chains_match_reference() {
+    let observer = |d, powered| fastflyer::Block::observer(d, powered, false).unwrap();
+    let mut flyer = Flyer::with_defaults();
+    flyer.set(Coord::new(0, 0, 0), observer(0, true));
+    flyer.set(Coord::new(1, 0, 0), observer(1, false));
+    flyer.set(Coord::new(0, 1, 0), observer(2, false));
+    flyer.set(
+        Coord::new(-1, 0, 0),
+        fastflyer::Block::piston(1, true, false, 0, false).unwrap(),
+    );
+    flyer.set(Coord::new(-2, 0, 0), observer(2, false));
+    flyer.set(Coord::new(-3, 1, 0), observer(3, false));
+    check_flyer(&flyer, 100).unwrap();
+}
+
 type TickResult = Result<TickReport, fastflyer::Error>;
 
 /// Traced reference tick versus diagnosed fast tick.
