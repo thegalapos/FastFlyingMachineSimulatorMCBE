@@ -306,6 +306,9 @@ struct Fast {
     added_rods: Vec<Coord>,
     /// Observers that may be powered; reset by the next power stage.
     pulsed: Vec<Coord>,
+    /// Reference `TickContext::updates`: cells updated this tick, possibly
+    /// repeated. Left empty when the flyer has no observers.
+    updates: Vec<Coord>,
     // Scratch buffers.
     hard: Vec<usize>,
     queue: Vec<usize>,
@@ -573,6 +576,7 @@ impl Fast {
             added_pistons: Vec::new(),
             added_rods: Vec::new(),
             pulsed: Vec::new(),
+            updates: Vec::new(),
             hard: Vec::new(),
             queue: Vec::new(),
             entries: Vec::new(),
@@ -798,6 +802,34 @@ impl Fast {
             }
             self.grid.cells[i] = 0;
             self.indexed_remove(pos);
+            self.note_update(pos);
+        }
+    }
+
+    #[inline]
+    fn note_update(&mut self, pos: Coord) {
+        if self.kinds[OBSERVER as usize] != 0 {
+            self.updates.push(pos);
+        }
+    }
+
+    /// Reference `trigger_observers`: power each stationary observer whose
+    /// watched cell (opposite its direction) was updated this tick.
+    fn trigger_observers(&mut self) {
+        for index in 0..self.updates.len() {
+            let changed = self.updates[index];
+            for d in 0..6 {
+                let pos = step(changed, d);
+                let cell = self.get(pos);
+                if kind(cell) == OBSERVER
+                    && direction(cell) == d
+                    && !moving(cell)
+                    && cell & BIT8 == 0
+                {
+                    self.set_same_kind(pos, cell | BIT8);
+                    self.pulsed.push(pos);
+                }
+            }
         }
     }
 
@@ -815,6 +847,7 @@ impl Fast {
         self.grid.cells[i] = cell;
         self.kinds[kind(cell) as usize] += 1;
         self.indexed_add(pos, cell);
+        self.note_update(pos);
         let border = self.grid.border_sides(i);
         if border != 0 {
             self.relocate(border);
@@ -1019,13 +1052,17 @@ impl Fast {
         }
         self.hard = hard;
 
-        // Every observer turns off, including moving observers.
+        // Every observer turns off, including moving observers. A stationary
+        // one turning off is an update.
         for index in 0..self.pulsed.len() {
             let pos = self.pulsed[index];
             if let Some(i) = self.grid.index(pos) {
                 let cell = self.grid.cells[i];
-                if kind(cell) == OBSERVER {
+                if kind(cell) == OBSERVER && cell & BIT8 != 0 {
                     self.grid.cells[i] = cell & !BIT8;
+                    if !moving(cell) {
+                        self.note_update(pos);
+                    }
                 }
             }
         }
@@ -1035,6 +1072,7 @@ impl Fast {
 
     fn tick(&mut self) -> Result<TickReport, Error> {
         let _prof = prof::Prof::new(6);
+        self.updates.clear();
         let powered = self.power_stage();
         let mut report = TickReport {
             powered_pistons: powered,
@@ -1071,6 +1109,10 @@ impl Fast {
             &mut report,
         );
         self.candidates = candidates;
+        // The reference returns early on an error, before observers detect.
+        if result.is_ok() {
+            self.trigger_observers();
+        }
         self.rebuild_indexes();
         result.map(|()| report)
     }
@@ -1382,6 +1424,10 @@ impl Fast {
             debug_assert_eq!(self.grid.cells[di], 0);
             self.grid.cells[di] = moved;
             let destination = self.grid.coord(di);
+            if self.kinds[OBSERVER as usize] != 0 {
+                self.updates.push(self.grid.coord(i));
+                self.updates.push(destination);
+            }
             if crosses {
                 *self.chunk_count(destination) += 1;
             }
@@ -1434,6 +1480,7 @@ impl Fast {
         report.blocks_moved += destinations.len();
         self.place_indexed(front, ARM);
         self.set_same_kind(pos, (piston & !(MOVING | STATE | ANGRY)) | (1 << 10));
+        self.note_update(pos);
         self.set_valid_list(pos, destinations);
         self.record(outcome);
         Ok(true)
@@ -1473,6 +1520,7 @@ impl Fast {
             }
         }
         self.set_same_kind(pos, (piston & !(MOVING | STATE)) | (3 << 10));
+        self.note_update(pos);
         self.set_valid_list(pos, destinations);
         self.record(outcome);
         Ok(())
