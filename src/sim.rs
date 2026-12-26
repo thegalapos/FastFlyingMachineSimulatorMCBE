@@ -11,6 +11,12 @@ type Chunk = (i64, i64);
 /// Keeps explosion randomness separate from the piston-order stream.
 const EXPLOSION_SEED_SALT: u64 = 0xe7037ed1a0b428db;
 const TNT_POWER: f64 = 4.0;
+/// Primed TNT gravity and drag, per game tick.
+const TNT_GRAVITY: f64 = 0.04;
+const TNT_DRAG: f64 = 0.98;
+const GAME_TICKS_PER_STEP: usize = 2;
+/// Height of the blast centre above the bottom of the TNT.
+const BLAST_HEIGHT: f64 = 0.06125;
 const RAY_STEP: f64 = 0.3;
 const RAY_DECAY: f64 = 0.225;
 
@@ -988,18 +994,56 @@ impl Flyer {
         false
     }
 
-    /// Count down fuses and explode expired TNT one at a time, in entity order.
-    /// Returns the destroyed cells.
+    /// Apply one step of gravity. Primed TNT only moves vertically and stops on
+    /// the top of the first non-moving block whose top it would cross.
+    fn fall_primed_tnt(&self, entity: &mut crate::PrimedTnt) {
+        for _ in 0..GAME_TICKS_PER_STEP {
+            entity.vy -= TNT_GRAVITY;
+            // Heights are relative to the bottom of the current cell.
+            let mut y = entity.y_offset + entity.vy;
+            let mut top = 0;
+            while y <= top as f64 {
+                let below = offset(entity.position, (0, top - 1, 0));
+                if below
+                    .and_then(|pos| self.get(pos))
+                    .is_some_and(|block| !block.moving())
+                {
+                    y = top as f64;
+                    entity.vy = 0.0;
+                    break;
+                }
+                top -= 1;
+            }
+            let cells = y.floor();
+            entity.position.y = entity.position.y.saturating_add(cells as i64);
+            entity.y_offset = y - cells;
+            // A tiny negative height can round up to a whole cell.
+            if entity.y_offset >= 1.0 {
+                entity.position.y = entity.position.y.saturating_add(1);
+                entity.y_offset = 0.0;
+            }
+            entity.vy *= TNT_DRAG;
+        }
+    }
+
+    /// Move primed TNT, count down fuses and explode expired TNT one at a time,
+    /// in entity order. Returns the destroyed cells.
     fn tick_primed_tnt(
         &mut self,
         report: &mut TickReport,
         updates: &mut HashSet<Coord>,
     ) -> Result<HashSet<Coord>, Error> {
-        let mut remaining = Vec::with_capacity(self.primed_tnt.len());
+        let mut entities = std::mem::take(&mut self.primed_tnt);
+        for entity in &mut entities {
+            self.fall_primed_tnt(entity);
+        }
+        // Falling can reorder entities; saved files are always sorted.
+        entities.sort_unstable();
+        let mut remaining = Vec::with_capacity(entities.len());
         let mut exploding = Vec::new();
-        for mut entity in self.primed_tnt.drain(..) {
+        for mut entity in entities {
             if entity.fuse == 1 {
-                exploding.push(entity.position);
+                exploding.push(entity);
             } else {
                 entity.fuse -= 1;
                 remaining.push(entity);
@@ -1011,8 +1055,12 @@ impl Flyer {
         // Derived from the saved state without advancing it.
         let mut seeds = ShuffleRng(self.rng_state ^ EXPLOSION_SEED_SALT);
         let mut destroyed = HashSet::new();
-        for position in exploding {
-            let crater = self.blast_crater(position, ShuffleRng(seeds.next()));
+        for entity in exploding {
+            let crater = self.blast_crater(
+                entity.position,
+                entity.y_offset + BLAST_HEIGHT,
+                ShuffleRng(seeds.next()),
+            );
             self.destroy_blocks(crater, &mut destroyed)?;
         }
         updates.extend(destroyed.iter().copied());
@@ -1021,7 +1069,7 @@ impl Flyer {
 
     /// Cast every ray against the unmodified world and collect the blocks hit
     /// with strength to spare.
-    fn blast_crater(&self, cell: Coord, mut rng: ShuffleRng) -> BTreeSet<Coord> {
+    fn blast_crater(&self, cell: Coord, height: f64, mut rng: ShuffleRng) -> BTreeSet<Coord> {
         let mut crater = BTreeSet::new();
         for x in 0..16 {
             for y in 0..16 {
@@ -1035,7 +1083,7 @@ impl Flyer {
                     let random = (rng.next() >> 11) as f64 / (1u64 << 53) as f64;
                     let mut strength = TNT_POWER * (0.7 + 0.6 * random);
                     // Relative to the TNT's cell, so craters survive translation.
-                    let mut point = [0.5_f64, 0.06125, 0.5];
+                    let mut point = [0.5, height, 0.5];
                     while strength > 0.0 {
                         let step_offset = (
                             point[0].floor() as i64,
@@ -1140,10 +1188,7 @@ impl Flyer {
                 state.tnt_count -= 1;
                 let spawn = offset(pos, DIRECTIONS[block.direction() as usize])
                     .ok_or_else(|| Error::Format("dispenser position overflow".into()))?;
-                self.add_primed_tnt(crate::PrimedTnt {
-                    position: spawn,
-                    fuse: crate::TNT_FUSE_TICKS,
-                })?;
+                self.add_primed_tnt(crate::PrimedTnt::new(spawn, crate::TNT_FUSE_TICKS))?;
                 report.tnt_dispensed += 1;
             }
             state.powered = powered;
@@ -2460,11 +2505,12 @@ mod tests {
         let mut flyer = Flyer::with_defaults();
         let target = Coord::new(1, 0, 0);
         flyer.set(target, plain(Kind::Slime));
+        flyer.set(Coord::new(0, -1, 0), plain(Kind::SmoothStone));
         flyer
-            .add_primed_tnt(crate::PrimedTnt {
-                position: Coord::new(0, 0, 0),
-                fuse: crate::TNT_FUSE_TICKS,
-            })
+            .add_primed_tnt(crate::PrimedTnt::new(
+                Coord::new(0, 0, 0),
+                crate::TNT_FUSE_TICKS,
+            ))
             .unwrap();
         for _ in 1..40 {
             assert_eq!(flyer.tick().unwrap().tnt_detonations, 0);
@@ -2476,10 +2522,7 @@ mod tests {
 
     fn explode_at_origin(flyer: &mut Flyer) {
         flyer
-            .add_primed_tnt(crate::PrimedTnt {
-                position: Coord::new(0, 0, 0),
-                fuse: 1,
-            })
+            .add_primed_tnt(crate::PrimedTnt::new(Coord::new(0, 0, 0), 1))
             .unwrap();
         flyer.tick().unwrap();
     }
@@ -2535,10 +2578,7 @@ mod tests {
         let mut flyer = Flyer::with_defaults();
         flyer.set(Coord::new(1, 0, 0), plain(Kind::Slime));
         flyer
-            .add_primed_tnt(crate::PrimedTnt {
-                position: Coord::new(0, 0, 0),
-                fuse: 2,
-            })
+            .add_primed_tnt(crate::PrimedTnt::new(Coord::new(0, 0, 0), 2))
             .unwrap();
         let mut session = PrescribedSession::new(flyer);
         let input = PrescribedMove {
@@ -2573,10 +2613,7 @@ mod tests {
         assert_eq!(flyer.container_state(dispenser).tnt_count, 1);
         assert_eq!(
             flyer.primed_tnt(),
-            &[crate::PrimedTnt {
-                position: Coord::new(2, 0, 0),
-                fuse: 40
-            }]
+            &[crate::PrimedTnt::new(Coord::new(2, 0, 0), 40)]
         );
         assert_eq!(flyer.tick().unwrap().tnt_dispensed, 0);
         for _ in 0..38 {
@@ -2584,6 +2621,94 @@ mod tests {
         }
         assert_eq!(flyer.tick().unwrap().tnt_detonations, 1);
         assert!(flyer.primed_tnt().is_empty());
+    }
+
+    fn tnt_at(y: i64) -> Flyer {
+        let mut flyer = Flyer::with_defaults();
+        flyer
+            .add_primed_tnt(crate::PrimedTnt::new(Coord::new(0, y, 0), 40))
+            .unwrap();
+        flyer
+    }
+
+    fn height(entity: crate::PrimedTnt) -> f64 {
+        entity.position.y as f64 + entity.y_offset
+    }
+
+    #[test]
+    fn primed_tnt_falls_two_game_ticks_per_step() {
+        // Closed form of `vy -= 0.04; y += vy; vy *= 0.98` after n game ticks.
+        let fallen = |n: i32| 2.0 * f64::from(n) - 98.0 * (1.0 - 0.98_f64.powi(n));
+        let mut flyer = tnt_at(100);
+        for _ in 0..5 {
+            flyer.tick().unwrap();
+        }
+        let mut entity = flyer.primed_tnt()[0];
+        assert!((height(entity) - (100.0 - fallen(10))).abs() < 1e-9);
+        // The fuse ends on step 40, so follow the fall on its own.
+        for _ in 5..40 {
+            flyer.fall_primed_tnt(&mut entity);
+        }
+        assert!((height(entity) - (100.0 - fallen(80))).abs() < 1e-9);
+    }
+
+    #[test]
+    fn primed_tnt_lands_and_falls_again_without_support() {
+        let mut flyer = tnt_at(4);
+        let support = Coord::new(0, 0, 0);
+        flyer.set(support, plain(Kind::Glass));
+        flyer.set(Coord::new(0, 2, 0), plain(Kind::Slime).with_moving(true));
+        for _ in 0..10 {
+            flyer.tick().unwrap();
+        }
+        assert_eq!(
+            flyer.primed_tnt(),
+            &[crate::PrimedTnt::new(Coord::new(0, 1, 0), 30)]
+        );
+        flyer.remove(support);
+        flyer.tick().unwrap();
+        assert!(height(flyer.primed_tnt()[0]) < 1.0);
+    }
+
+    #[test]
+    fn primed_tnt_checks_every_crossed_cell() {
+        let mut flyer = tnt_at(10);
+        flyer.set(Coord::new(0, 8, 0), plain(Kind::Glass));
+        let mut entity = flyer.primed_tnt()[0];
+        entity.vy = -1.96;
+        flyer.fall_primed_tnt(&mut entity);
+        assert_eq!(entity, crate::PrimedTnt::new(Coord::new(0, 9, 0), 40));
+    }
+
+    #[test]
+    fn primed_tnt_explodes_where_it_fell_to() {
+        let mut flyer = tnt_at(100);
+        let (start, end) = (Coord::new(1, 100, 0), Coord::new(1, 18, 0));
+        flyer.set(start, plain(Kind::Slime));
+        flyer.set(end, plain(Kind::Slime));
+        for _ in 0..40 {
+            flyer.tick().unwrap();
+        }
+        assert!(flyer.primed_tnt().is_empty());
+        assert!(flyer.get(start).is_some());
+        assert!(flyer.get(end).is_none());
+    }
+
+    #[test]
+    fn falling_tnt_resumes_from_a_saved_file() {
+        let mut flyer = tnt_at(100);
+        flyer.set(Coord::new(0, 0, 0), plain(Kind::Glass));
+        for _ in 0..5 {
+            flyer.tick().unwrap();
+        }
+        let saved = flyer.to_bytes().unwrap();
+        assert_eq!(saved[4], 3);
+        let mut loaded = Flyer::from_bytes(&saved).unwrap();
+        for _ in 0..5 {
+            flyer.tick().unwrap();
+            loaded.tick().unwrap();
+        }
+        assert_eq!(flyer.to_bytes().unwrap(), loaded.to_bytes().unwrap());
     }
 
     #[test]

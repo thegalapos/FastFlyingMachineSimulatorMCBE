@@ -26,13 +26,30 @@ A dispenser fires on a rising signal from an adjacent redstone block or rod,
 or an adjacent powered observer facing the dispenser. It consumes one TNT and
 creates a primed-TNT entity in the block in front of it with a 40-step fuse
 (4 seconds at 10 steps per second). The dispenser does not fire repeatedly
-while the signal remains on. Primed TNT does not move yet.
+while the signal remains on.
+
+## Primed TNT movement
+
+Primed TNT moves only vertically, starting at rest at the bottom of its cell.
+There is no horizontal motion and no initial hop. Each step runs two game
+ticks, and each game tick does `vy -= 0.04; y += vy; vy *= 0.98`, where `y` is
+the height of the bottom of the TNT. TNT lands on the top of any non-moving
+block, treated as a full cube: if it would reach or cross that top, it stops
+there with `vy = 0`. Every crossed cell is checked. A block in motion gives no
+support, and resting TNT falls again once its support is gone. A block occupying
+the same cell as the TNT neither pushes nor holds it. TNT is 0.98 blocks tall,
+which does not matter while it only falls. There is no bottom of the world.
+
+TNT moves in the TNT stage at the start of each step, before its fuse is
+checked, so it moves for 80 game ticks in all. It does not move in the step
+that dispensed it.
 
 ## Explosions
 
 TNT explodes on the 40th step after it was primed, at the start of the step,
 and `TickReport::tnt_detonations` is incremented. The blast has power 4 and is
-centred at the bottom centre of the TNT's cell, raised by 0.06125. One ray goes
+centred horizontally in the TNT's cell, 0.06125 above the bottom of the TNT.
+One ray goes
 through each of the 1352 surface points of a 16×16×16 grid, with its own
 strength `4 × random(0.7..1.3)`. While its strength is positive, a ray samples
 its cell: a block there subtracts `(blast resistance + 0.3) × 0.3` and is

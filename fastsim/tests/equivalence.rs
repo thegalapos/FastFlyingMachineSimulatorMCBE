@@ -58,10 +58,10 @@ fn container_flyers_fall_back_to_reference_and_preserve_inventory() {
         )
         .unwrap();
     original
-        .add_primed_tnt(fastflyer::PrimedTnt {
-            position: Coord::new(4, 0, 0),
-            fuse: fastflyer::TNT_FUSE_TICKS,
-        })
+        .add_primed_tnt(fastflyer::PrimedTnt::new(
+            Coord::new(4, 0, 0),
+            fastflyer::TNT_FUSE_TICKS,
+        ))
         .unwrap();
 
     let mut reference = clone_flyer(&original);
@@ -81,10 +81,7 @@ fn explosions_match_reference() {
         );
     }
     flyer
-        .add_primed_tnt(fastflyer::PrimedTnt {
-            position: Coord::new(0, 1, 0),
-            fuse: 2,
-        })
+        .add_primed_tnt(fastflyer::PrimedTnt::new(Coord::new(0, 1, 0), 2))
         .unwrap();
     check_flyer(&flyer, 4).unwrap();
 }

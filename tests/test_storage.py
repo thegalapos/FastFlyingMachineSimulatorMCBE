@@ -143,11 +143,16 @@ class StorageTests(unittest.TestCase):
         flyer.add_primed_tnt((-1, 4, 2), 39)
         loaded = Flyer.from_bytes(flyer.to_bytes())
         self.assertEqual(loaded.get_tnt_count((16, 0, 0)), 64)
-        self.assertEqual(loaded.primed_tnt(), [((15, 4, 2), 39)])
+        self.assertEqual(loaded.primed_tnt(), [((15, 4, 2), 39, 0.0, 0.0)])
         self.assertEqual(loaded.to_bytes(), flyer.to_bytes())
         # The entity fuse is the final byte; old files stored up to 80.
         legacy = Flyer.from_bytes(flyer.to_bytes()[:-1] + bytes([80]))
-        self.assertEqual(legacy.primed_tnt(), [((15, 4, 2), 40)])
+        self.assertEqual(legacy.primed_tnt(), [((15, 4, 2), 40, 0.0, 0.0)])
+        falling = Flyer()
+        falling.add_primed_tnt((0, 4, 0), 39, y_offset=0.25, vy=-0.5)
+        saved = falling.to_bytes()
+        self.assertEqual(saved[4], 3)
+        self.assertEqual(Flyer.from_bytes(saved).primed_tnt(), [((0, 0, 0), 39, 0.25, -0.5)])
         with self.assertRaises(ValueError):
             flyer.set_tnt_count(hopper, 321)
 
