@@ -2,16 +2,31 @@
 
 ## Current behavior
 
-- A stationary observer does not watch the block in front of it.
-- An observer moved by a piston becomes powered when its movement finishes, then
-  the next power stage turns it off.
-- The simulator's power model treats a powered observer as a hard-power source
-  in its stored direction. It does not yet document or enforce the Bedrock rule
-  that the strong output is only on the back.
-- Placing an observer does not create a pulse.
+One simulator tick is one redstone tick (two game ticks). See "Observers" in
+`SIMULATION.md` for the full rules.
 
-The front-detection change in `5eedbf46` was reverted by `7eb3f92a` because it
-broke six tests and stopped 24 banked flyers from flying.
+- A stationary observer detects updates on the side opposite its stored
+  direction, with a one-tick delay and a one-tick pulse.
+- Strong output is on the back only. Power is on/off, standing for strength 15.
+- An observer moved by a piston pulses when its movement finishes.
+- Placing an observer does not create a pulse.
+- A watching observer gives one pulse per source observer pulse.
+- The longer delay of [MCPE-15793](https://bugs.mojang.com/browse/MCPE-15793)
+  is not modelled.
+
+The first attempt (`5eedbf46`, reverted by `7eb3f92a`) compared start and end
+snapshots and watched the output side. The current version records update
+events and watches the opposite side.
+
+## Known impact
+
+- `fastsim/` does not implement front detection, so its equivalence test
+  `bank_flyers_match_reference` fails on 18 banked flyers. A mismatch does not
+  by itself mean the flyer stopped flying.
+- Three of those were compared over 1200 ticks:
+  `pl14/observer_only_3bps` and `pl16/crossfeed_compact` fly as before;
+  `pl11/eight_segments_30_11` stalls after moving 2 blocks.
+- The other mismatching flyers have not been checked for flight.
 
 ## Bedrock target
 
@@ -28,19 +43,6 @@ Verify against an actual Bedrock world, but the intended behavior is:
 
 Reference: [Minecraft Wiki - Observer](https://minecraft.wiki/w/Observer).
 
-## Likely cause of the failure
-
-The reverted code took a start-of-tick snapshot of every stationary observer's
-front block and its encoded state, then compared it with the end-of-tick state.
-That makes every simulator-internal state transition look like a Bedrock block
-update: piston state changes, moving flags, observer power, dispenser state, and
-container state were all included.
-
-Those extra pulses can power pistons during the next power stage, change the
-flyer's timing, and create feedback in existing flying-machine designs. The
-snapshot also does not model Bedrock's update scheduling or its variable delay,
-so it is likely both too broad and at the wrong time.
-
 ## In-game checks
 
 1. Place an observer facing a solid block. Put a redstone lamp or dust only
@@ -56,13 +58,3 @@ so it is likely both too broad and at the wrong time.
 5. Test changes to a container, dispenser, piston, fluid, and air in front.
    Record which changes pulse in the exact Bedrock version used; this is the
    main remaining scope uncertainty.
-
-## Short plan
-
-1. Add a Bedrock-style update event at the point where the simulator commits a
-   front-block change, instead of comparing all final block snapshots.
-2. Keep piston-move pulses as a separate rule, and suppress placement pulses.
-3. Represent the observer output as back-only, strength 15, with a two-game-tick
-   pulse and an allowed longer-delay path for Bedrock timing.
-4. Re-run the six broken tests and the 24 banked flyers, then add focused tests
-   for front updates, placement, movement, output direction, and pulse length.

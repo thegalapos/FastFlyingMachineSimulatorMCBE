@@ -204,6 +204,9 @@ fn order_name(order: PrescribedOrder) -> &'static str {
 struct TickContext {
     powered: HashSet<Coord>,
     pistons_by_chunk: BTreeMap<Chunk, BTreeSet<Coord>>,
+    /// Cells with a block update observers can see this tick. Clearing a
+    /// `moving` flag and changing container contents are not updates.
+    updates: HashSet<Coord>,
 }
 
 impl TickContext {
@@ -317,8 +320,9 @@ impl Flyer {
     ) -> Result<TickReport, Error> {
         let mut report = TickReport::default();
         self.tick_primed_tnt(&mut report);
-        self.tick_containers(&mut report)?;
-        let powered = self.power_stage();
+        let mut updates = HashSet::new();
+        self.tick_containers(&mut report, &mut updates)?;
+        let powered = self.power_stage(&mut updates);
         report.powered_pistons = powered.len();
 
         // Moving pistons retain angry, including when they have no power.
@@ -382,6 +386,7 @@ impl Flyer {
         let mut context = TickContext {
             powered,
             pistons_by_chunk: BTreeMap::new(),
+            updates,
         };
         for (pos, block) in self.blocks() {
             occupied_chunks.insert(self.world_chunk(pos));
@@ -576,7 +581,49 @@ impl Flyer {
                 state.schedule_seed = Some(schedule_seed);
             }
         }
+        if self.trigger_observers(&context.updates) {
+            if let Some(view) = trace {
+                view.capture(
+                    self,
+                    StepInfo {
+                        title: format!("Tick {tick} · observers detect"),
+                        stage: "observer",
+                        tick,
+                        ..StepInfo::default()
+                    },
+                );
+            }
+        }
         Ok(report)
+    }
+
+    /// Power each stationary observer whose watched cell was updated, for the
+    /// next power stage to consume: a one-tick delay and a one-tick pulse.
+    /// An observer's direction is its output side, so it watches the opposite
+    /// cell. Turning on here is not itself an update; a watching observer sees
+    /// the pulse when the next power stage turns it off, one tick later.
+    fn trigger_observers(&mut self, updates: &HashSet<Coord>) -> bool {
+        let mut triggered = false;
+        for &changed in updates {
+            for (index, &direction) in DIRECTIONS.iter().enumerate() {
+                let Some(pos) = offset(changed, direction) else {
+                    continue;
+                };
+                let Some(block) = self.get(pos) else { continue };
+                if block.kind() == Kind::Observer
+                    && usize::from(block.direction()) == index
+                    && !block.moving()
+                    && !block.powered()
+                {
+                    self.set(
+                        pos,
+                        Block::observer(block.direction(), true, false).unwrap(),
+                    );
+                    triggered = true;
+                }
+            }
+        }
+        triggered
     }
 
     fn run_prescribed_moves(
@@ -820,7 +867,7 @@ impl Flyer {
         result
     }
 
-    fn power_stage(&mut self) -> HashSet<Coord> {
+    fn power_stage(&mut self, updates: &mut HashSet<Coord>) -> HashSet<Coord> {
         let snapshot = self.blocks();
         let mut hard_powered = HashSet::new();
         for &(pos, block) in &snapshot {
@@ -878,6 +925,9 @@ impl Flyer {
                     pos,
                     Block::observer(block.direction(), false, block.moving()).unwrap(),
                 );
+                if !block.moving() {
+                    updates.insert(pos);
+                }
             }
         }
         powered
@@ -920,7 +970,11 @@ impl Flyer {
         self.primed_tnt = remaining;
     }
 
-    fn tick_containers(&mut self, report: &mut TickReport) -> Result<(), Error> {
+    fn tick_containers(
+        &mut self,
+        report: &mut TickReport,
+        updates: &mut HashSet<Coord>,
+    ) -> Result<(), Error> {
         let blocks = self.blocks();
         let mut processed_hoppers = HashSet::new();
 
@@ -930,6 +984,10 @@ impl Flyer {
             }
             let mut state = self.container_state(pos);
             let powered = self.is_redstone_powered(pos);
+            // An empty dispenser still activates.
+            if powered && !state.powered {
+                updates.insert(pos);
+            }
             if powered && !state.powered && state.tnt_count > 0 {
                 state.tnt_count -= 1;
                 let spawn = offset(pos, DIRECTIONS[block.direction() as usize])
@@ -1078,6 +1136,9 @@ impl Flyer {
 
     fn remove_indexed(&mut self, pos: Coord, context: &mut TickContext) -> Option<Block> {
         let old = self.remove(pos);
+        if old.is_some() {
+            context.updates.insert(pos);
+        }
         if old.is_some_and(|block| block.kind() == Kind::Piston) {
             context.remove_piston(self, pos);
         }
@@ -1087,6 +1148,7 @@ impl Flyer {
 
     fn place_indexed(&mut self, pos: Coord, block: Block, context: &mut TickContext) {
         let old = self.set(pos, block);
+        context.updates.insert(pos);
         if old.is_some_and(|previous| previous.kind() == Kind::Piston) {
             context.remove_piston(self, pos);
         }
@@ -1166,6 +1228,7 @@ impl Flyer {
             pos,
             Block::piston(piston.direction(), piston.sticky(), false, 1, false)?,
         );
+        context.updates.insert(pos);
         self.set_piston_blocks(pos, destinations)?;
         Ok(true)
     }
@@ -1202,6 +1265,7 @@ impl Flyer {
                 false,
             )?,
         );
+        context.updates.insert(pos);
         self.set_piston_blocks(pos, destinations)?;
         Ok(())
     }
@@ -1500,6 +1564,109 @@ mod tests {
         assert!(observer.powered());
         flyer.tick().unwrap();
         assert!(!flyer.get(observer_pos).unwrap().powered());
+    }
+
+    const OBSERVER: Coord = Coord { x: 0, y: 0, z: 0 };
+    const FRONT: Coord = Coord { x: -1, y: 0, z: 0 };
+
+    /// An observer with output +X, so it watches `FRONT`.
+    fn watcher() -> Flyer {
+        let mut flyer = Flyer::with_defaults();
+        flyer.set(OBSERVER, Block::observer(0, false, false).unwrap());
+        flyer
+    }
+
+    fn pulses(flyer: &mut Flyer, ticks: usize) -> Vec<bool> {
+        (0..ticks)
+            .map(|_| {
+                flyer.tick().unwrap();
+                flyer.get(OBSERVER).unwrap().powered()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn observer_pulses_once_for_a_block_moved_into_or_out_of_its_front() {
+        // Pushed in from below; the later `moving` flag clear is silent.
+        let mut into = watcher();
+        into.set(Coord::new(-1, -2, 0), piston(2, false, false, 0, false));
+        into.set(Coord::new(-1, -1, 0), plain(Kind::SmoothStone));
+        into.set(Coord::new(-1, -3, 0), plain(Kind::RedstoneBlock));
+        assert_eq!(pulses(&mut into, 4), [true, false, false, false]);
+
+        let mut out = watcher();
+        out.set(FRONT, plain(Kind::SmoothStone));
+        out.set(Coord::new(-1, -1, 0), piston(2, false, false, 0, false));
+        out.set(Coord::new(-1, -2, 0), plain(Kind::RedstoneBlock));
+        assert_eq!(pulses(&mut out, 4), [true, false, false, false]);
+    }
+
+    #[test]
+    fn observer_ignores_placement_and_its_output_side() {
+        let mut flyer = watcher();
+        flyer.set(FRONT, plain(Kind::SmoothStone));
+        // A block leaving the output side is not seen.
+        flyer.set(Coord::new(1, 0, 0), plain(Kind::SmoothStone));
+        flyer.set(Coord::new(1, -1, 0), piston(2, false, false, 0, false));
+        flyer.set(Coord::new(1, -2, 0), plain(Kind::RedstoneBlock));
+        assert_eq!(pulses(&mut flyer, 3), [false, false, false]);
+    }
+
+    #[test]
+    fn observer_pulses_once_per_piston_extension_and_retraction() {
+        let mut flyer = watcher();
+        let source = Coord::new(-1, -1, 0);
+        flyer.set(FRONT, piston(4, false, false, 0, false));
+        flyer.set(source, Block::rod(0, false).unwrap());
+        assert_eq!(pulses(&mut flyer, 3), [true, false, false]);
+        flyer.remove(source);
+        assert_eq!(pulses(&mut flyer, 3), [true, false, false]);
+    }
+
+    #[test]
+    fn observer_sees_another_observer_pulse_one_tick_later() {
+        let mut flyer = watcher();
+        flyer.set(FRONT, Block::observer(0, true, false).unwrap());
+        assert_eq!(pulses(&mut flyer, 3), [true, false, false]);
+
+        // Two observers facing each other form a two-tick clock.
+        let mut clock = watcher();
+        clock.set(FRONT, Block::observer(1, true, false).unwrap());
+        assert_eq!(pulses(&mut clock, 4), [true, false, true, false]);
+    }
+
+    #[test]
+    fn observer_sees_dispenser_activation_but_not_inventory_changes() {
+        let mut flyer = watcher();
+        let source = Coord::new(-1, -1, 0);
+        flyer.set(FRONT, Block::dispenser(2, false).unwrap());
+        flyer.set(source, plain(Kind::RedstoneBlock));
+        assert_eq!(pulses(&mut flyer, 3), [true, false, false]);
+        flyer.remove(source);
+        assert_eq!(pulses(&mut flyer, 2), [false, false]);
+
+        let mut hopper = watcher();
+        let above = Coord::new(-1, 1, 0);
+        hopper.set(above, plain(Kind::Chest));
+        hopper.set(FRONT, Block::hopper(3, false).unwrap());
+        let state = crate::ContainerState {
+            tnt_count: 1,
+            ..Default::default()
+        };
+        hopper.set_container_state(above, state).unwrap();
+        assert_eq!(hopper.tick().unwrap().hopper_transfers, 1);
+        assert!(!hopper.get(OBSERVER).unwrap().powered());
+    }
+
+    #[test]
+    fn observer_powers_only_the_piston_behind_it() {
+        let mut flyer = watcher();
+        flyer.set(OBSERVER, Block::observer(0, true, false).unwrap());
+        flyer.set(Coord::new(1, 0, 0), piston(2, false, false, 0, false));
+        flyer.set(FRONT, piston(2, false, false, 0, false));
+        flyer.set(Coord::new(0, 1, 0), piston(4, false, false, 0, false));
+        assert_eq!(flyer.tick().unwrap().extensions_started, 1);
+        assert_eq!(flyer.get(Coord::new(1, 0, 0)).unwrap().state(), 1);
     }
 
     #[test]
