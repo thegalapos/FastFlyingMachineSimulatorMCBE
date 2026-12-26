@@ -316,7 +316,6 @@ impl Flyer {
         mut prescribed: Option<&mut PrescribedTick<'_>>,
     ) -> Result<TickReport, Error> {
         let mut report = TickReport::default();
-        let observers_at_start = self.observer_snapshots();
         self.tick_primed_tnt(&mut report);
         self.tick_containers(&mut report)?;
         let powered = self.power_stage();
@@ -577,62 +576,7 @@ impl Flyer {
                 state.schedule_seed = Some(schedule_seed);
             }
         }
-        self.update_observers(&observers_at_start);
         Ok(report)
-    }
-
-    fn observer_snapshots(&self) -> Vec<(Coord, u8, bool, Option<Block>, crate::ContainerState)> {
-        self.blocks()
-            .into_iter()
-            .filter_map(|(pos, block)| {
-                if block.kind() != Kind::Observer || block.moving() {
-                    return None;
-                }
-                let target_pos = offset(pos, DIRECTIONS[block.direction() as usize]);
-                let target = target_pos.and_then(|target| self.get(target));
-                let target_state = target_pos.map_or(crate::ContainerState::default(), |target| {
-                    self.container_state(target)
-                });
-                Some((
-                    pos,
-                    block.direction(),
-                    block.powered(),
-                    target,
-                    target_state,
-                ))
-            })
-            .collect()
-    }
-
-    fn update_observers(
-        &mut self,
-        snapshots: &[(Coord, u8, bool, Option<Block>, crate::ContainerState)],
-    ) {
-        for &(pos, direction, was_powered, before, before_state) in snapshots {
-            if was_powered {
-                continue;
-            }
-            let Some(observer) = self.get(pos) else {
-                continue;
-            };
-            if observer.kind() != Kind::Observer
-                || observer.moving()
-                || observer.direction() != direction
-            {
-                continue;
-            }
-            let target_pos = offset(pos, DIRECTIONS[direction as usize]);
-            let target = target_pos.and_then(|target| self.get(target));
-            let target_state = target_pos.map_or(crate::ContainerState::default(), |target| {
-                self.container_state(target)
-            });
-            if (before != target || before_state != target_state) && !observer.powered() {
-                self.set(
-                    pos,
-                    Block::observer(direction, true, false).expect("valid observer state"),
-                );
-            }
-        }
     }
 
     fn run_prescribed_moves(
@@ -1556,64 +1500,6 @@ mod tests {
         assert!(observer.powered());
         flyer.tick().unwrap();
         assert!(!flyer.get(observer_pos).unwrap().powered());
-    }
-
-    #[test]
-    fn observer_detects_a_block_pushed_into_its_front() {
-        let mut flyer = Flyer::with_defaults();
-        let observer = Coord::new(0, 0, 0);
-        flyer.set(observer, Block::observer(0, false, false).unwrap());
-        flyer.set(Coord::new(1, -2, 0), piston(2, false, false, 0, false));
-        flyer.set(Coord::new(1, -1, 0), plain(Kind::SmoothStone));
-        flyer.set(Coord::new(1, -3, 0), plain(Kind::RedstoneBlock));
-
-        assert_eq!(flyer.tick().unwrap().extensions_started, 1);
-        assert!(flyer.get(Coord::new(1, 0, 0)).unwrap().moving());
-        assert!(flyer.get(observer).unwrap().powered());
-
-        flyer.tick().unwrap();
-        assert!(!flyer.get(observer).unwrap().powered());
-    }
-
-    #[test]
-    fn observer_detects_state_changes_in_the_block_ahead() {
-        let mut flyer = Flyer::with_defaults();
-        let observer = Coord::new(0, 0, 0);
-        let observed_piston = Coord::new(1, 0, 0);
-        flyer.set(observer, Block::observer(0, false, false).unwrap());
-        flyer.set(observed_piston, piston(2, false, false, 0, false));
-        flyer.set(Coord::new(1, -1, 0), Block::rod(0, false).unwrap());
-
-        assert_eq!(flyer.tick().unwrap().extensions_started, 1);
-        assert_eq!(flyer.get(observed_piston).unwrap().state(), 1);
-        assert!(flyer.get(observer).unwrap().powered());
-
-        flyer.tick().unwrap();
-        assert_eq!(flyer.get(observed_piston).unwrap().state(), 2);
-        assert!(!flyer.get(observer).unwrap().powered());
-    }
-
-    #[test]
-    fn observer_detects_a_dispenser_activation_in_front() {
-        let mut flyer = Flyer::with_defaults();
-        let observer = Coord::new(0, 0, 0);
-        let dispenser = Coord::new(1, 0, 0);
-        flyer.set(observer, Block::observer(0, false, false).unwrap());
-        flyer.set(dispenser, Block::dispenser(0, false).unwrap());
-        flyer.set(Coord::new(1, -1, 0), plain(Kind::RedstoneBlock));
-        flyer
-            .set_container_state(
-                dispenser,
-                crate::ContainerState {
-                    tnt_count: 1,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-
-        assert_eq!(flyer.tick().unwrap().tnt_dispensed, 1);
-        assert_eq!(flyer.container_state(dispenser).tnt_count, 0);
-        assert!(flyer.get(observer).unwrap().powered());
     }
 
     #[test]

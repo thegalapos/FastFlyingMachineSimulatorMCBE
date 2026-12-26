@@ -6,6 +6,7 @@ pub mod construct;
 pub mod contract;
 pub mod power;
 pub mod solve;
+pub mod stress;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub type Error = Box<dyn std::error::Error>;

@@ -88,8 +88,6 @@ Rust can read and rewrite a flyer created by Python.
 Verified designs are kept in [`flyers/bank/`](flyers/bank/) alongside their
 [`results.csv`](flyers/bank/results.csv) entries. Banked `.flyer` files are
 eligible for version control; generated research candidates stay ignored.
-Research sources, findings, and output conventions are described in
-[`flyers/WIP/experiments/README.md`](flyers/WIP/experiments/README.md).
 
 To run a saved flyer for four ticks:
 
@@ -197,10 +195,10 @@ expects the lowest PL, and only then come the blocks. If the graph allows it, ha
 In every second builder, segments that play the same part in the graph share out their moves the same way (`tools/src/construct/build/mates.rs`).
 What changes a flyer are the *squeezers* (the list `SQUEEZERS` in `tools/src/construct/build.rs`: a flyer in, a changed one out).
 `graph-construct squeeze DIR --mix NAME=TURNS,..` shows in about 5 s whether other turns for them are better, with small builds and by going on from saved
-flyers; `--full` does the usual builds, about 90 s per mix. The test graphs are in `flyers/WIP/experiments/graph_constructor_20261216/timings`.
+flyers; `--full` does the usual builds, about 90 s per mix.
 `graph-construct race TARGETS FILE.. [--seeds N] [--cap SECONDS]` measures what a faster builder is for: the time until a known PL is there, per timing file and
 over all of them (the logarithms are averaged, so twice as fast counts the same for every graph). With `--patience 3` it lets the search stop by itself and shows the
-PLs that it ends with. The targets are in `flyers/WIP/experiments/builder_speed_20261219/targets.txt`. One graph differs a lot from seed to seed: compare sums of many.
+PLs that it ends with. One graph differs a lot from seed to seed: compare sums of many.
 `--why` after `build`, `explore` or `fuzz` counts what the builder tried in vain, by reason.
 The same graph always gives the same flyer. Built flyers get a quick check only: run the 80 cases before banking.
 
@@ -278,8 +276,10 @@ The simulators (`src/`, `fastsim/`) are left as they are.
 The build produces `target/release/fastflyer-research` (`.exe` on Windows) with the
 subcommands `measure`, `audit`, `trace`, `batch`, `screen`, `verify` and `samples`
 (the standard 80 RNG/phase cases; `screen` and `samples` run in parallel, `--jobs N`,
-default all cores). Syntax and interpretation are in
-[`flyers/WIP/experiments/RESEARCH_RUNNER.md`](flyers/WIP/experiments/RESEARCH_RUNNER.md).
+default all cores). Run it without arguments to see the syntax.
+`stress FILE` runs a flyer under many update-order seeds and reports the seed, tick and
+coordinates of the first failed move, lost block or stall. The same check is available
+on GitHub under Actions → Stress test → Run workflow.
 The Python wrappers in [`fastflyer/research.py`](fastflyer/research.py) call the same binary.
 
 Other shared diagnostics in the same crate include `hoptrace FILE TICKS W0 PERIOD_TICKS` (per-slot role of every
@@ -336,8 +336,7 @@ piece in the sim (the drive moves the port's cell and what sticks to it): split 
 of such an export and, at every slot start, compares each model cell and piston with the sim block there; it prints
 the first slot where they differ, with model names (to find why a design that passes `check()` fails in the sim).
 `pl1-movegame KINDS W H [D] [--strict] [--mindrops]` decides exactly whether a set of
-blocks can advance forever under the push limit 1 move law with power and timing relaxed (the PL1 move game,
-[`flyers/WIP/experiments/pl1_constructor_20261202/movegame/`](flyers/WIP/experiments/pl1_constructor_20261202/movegame/README.md)), and prints a witness.
+blocks can advance forever under the push limit 1 move law with power and timing relaxed (the PL1 move game), and prints a witness.
 [`tools/pl2_ugame.py`](tools/pl2_ugame.py) `L NMAX [--seed Q|P|compact|R|S|G] [--pl K] [--sym 1|2|4 --radius R --seed-row Y,Z]`
 searches flyers whose blocks each advance +X once per period L (observers may also make one shuttle visit), built
 need by need (every block a mover, every piston a source) over difference constraints on u = L*x - arrival; finished

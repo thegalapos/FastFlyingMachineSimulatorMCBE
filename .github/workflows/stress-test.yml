@@ -1,0 +1,39 @@
+name: Stress test
+
+on:
+  workflow_dispatch:
+    inputs:
+      flyer_path:
+        description: Path to the .flyer file to test, e.g. flyers/bank/pl3/compact_slime.flyer
+        type: string
+        required: true
+      seeds:
+        description: Number of random Bedrock update-order seeds to simulate
+        type: number
+        default: 1000
+      ticks:
+        description: Ticks to simulate per seed
+        type: number
+        default: 2000
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build fastflyer-research
+        run: cargo build --release --locked --manifest-path tools/Cargo.toml --target-dir target --bin fastflyer-research
+      - name: Run stress test
+        shell: bash
+        # Inputs go through the environment so that they are never run as shell code.
+        env:
+          FLYER_PATH: ${{ inputs.flyer_path }}
+          SEEDS: ${{ inputs.seeds }}
+          TICKS: ${{ inputs.ticks }}
+        run: |
+          target/release/fastflyer-research stress "$FLYER_PATH" --seeds "$SEEDS" --ticks "$TICKS" 2>&1 |
+            tee -a "$GITHUB_STEP_SUMMARY"

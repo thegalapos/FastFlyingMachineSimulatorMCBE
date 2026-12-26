@@ -1840,7 +1840,7 @@ mod assertion_tests {
     use super::*;
 
     fn fixture() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../flyers/WIP/experiments/shared_design_20261013/before/contract.json")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/shared_design_20261013/before/contract.json")
     }
 
     fn contact_json(offset: &str) -> J {

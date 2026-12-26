@@ -1,0 +1,3 @@
+- Focus strictly on SIMULATION.md, FORMAT.md, src/sim.rs, fastsim/, fastflyer/, viewer/, and tests/.
+- Do not scan or modify flyers/ unless explicitly instructed.
+- Always verify changes by running cargo test --locked and cargo test --release --locked --manifest-path fastsim/Cargo.toml --target-dir target.

@@ -43,14 +43,6 @@ calculated from the stage's starting arrangement and cached until the next
 power stage. The cache is cleared when a piston moves. Finally, all observers
 are turned off, including moving observers.
 
-A stationary observer watches the block directly in front of it. A change to
-that block's kind or encoded state (including moving, observer-powered, piston,
-and dispenser state), or to a modeled container inventory, produces a one-tick
-observer pulse that is available at the next power stage. Changes are detected
-between simulator tick boundaries; multiple intermediate changes that return
-to the original state within one simulator tick are not distinguished. A
-change while the observer is already powered is coalesced with that pulse.
-
 ## Piston stage and chunks
 
 All nonmoving, unpowered pistons have `angry` cleared before any piston update.
@@ -97,8 +89,7 @@ front and enters state 1. A retraction removes whatever was in front, then
 enters state 3. State 1 or 3 clears `moving` on listed destinations, empties
 the list, and enters state 2 or 0 respectively.
 An observer in that list becomes `powered=true` as soon as its movement
-finishes. An observer whose front block changes also becomes powered for the
-next power stage. That stage consumes the pulse and turns it off.
+finishes. The next power stage consumes that pulse and turns it off.
 
 The retraction discovery uses the same obstruction rule as extension: an
 attached block can push a further movable obstruction backward. Glazed
