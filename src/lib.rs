@@ -10,6 +10,7 @@ pub use sim::{
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -17,6 +18,10 @@ use std::path::Path;
 
 const MAGIC: &[u8; 4] = b"FFLY";
 const VERSION: u16 = 2;
+/// Written only when primed TNT has a nonzero `y_offset` or `vy`.
+const MOTION_VERSION: u16 = 3;
+/// Above the speed gravity and drag can reach (1.96 blocks per game tick).
+const MAX_TNT_FALL_SPEED: f64 = 2.0;
 /// Four seconds at 10 simulator steps per second.
 pub const TNT_FUSE_TICKS: u8 = 40;
 const LEGACY_TNT_FUSE_TICKS: u8 = 80;
@@ -356,11 +361,50 @@ pub struct ContainerState {
     pub powered: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+/// The bottom of the TNT is at height `position.y + y_offset`; `vy` is in
+/// blocks per game tick.
+#[derive(Clone, Copy, Debug)]
 pub struct PrimedTnt {
     pub position: Coord,
     pub fuse: u8,
+    pub y_offset: f64,
+    pub vy: f64,
 }
+
+impl PrimedTnt {
+    /// TNT at rest at the bottom of a cell.
+    pub const fn new(position: Coord, fuse: u8) -> Self {
+        Self {
+            position,
+            fuse,
+            y_offset: 0.0,
+            vy: 0.0,
+        }
+    }
+}
+
+impl Ord for PrimedTnt {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.position, self.fuse)
+            .cmp(&(other.position, other.fuse))
+            .then_with(|| self.y_offset.total_cmp(&other.y_offset))
+            .then_with(|| self.vy.total_cmp(&other.vy))
+    }
+}
+
+impl PartialOrd for PrimedTnt {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for PrimedTnt {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for PrimedTnt {}
 
 impl Flyer {
     pub fn new(phase_x: u8, phase_z: u8, rng_state: u64, push_limit: u64) -> Result<Self, Error> {
@@ -434,10 +478,18 @@ impl Flyer {
         &self.primed_tnt
     }
 
-    pub fn add_primed_tnt(&mut self, entity: PrimedTnt) -> Result<(), Error> {
+    pub fn add_primed_tnt(&mut self, mut entity: PrimedTnt) -> Result<(), Error> {
         if !(1..=TNT_FUSE_TICKS).contains(&entity.fuse) {
             return Err(invalid("TNT fuse must be 1..40 ticks"));
         }
+        if !(0.0..1.0).contains(&entity.y_offset)
+            || !(-MAX_TNT_FALL_SPEED..=0.0).contains(&entity.vy)
+        {
+            return Err(invalid("invalid TNT height or velocity"));
+        }
+        // Turn -0.0 into 0.0 so every reader agrees on the entity order.
+        entity.y_offset += 0.0;
+        entity.vy += 0.0;
         self.primed_tnt.push(entity);
         self.primed_tnt.sort_unstable();
         Ok(())
@@ -615,7 +667,12 @@ impl Flyer {
         }
         let mut output = Vec::new();
         output.extend_from_slice(MAGIC);
-        output.extend_from_slice(&VERSION.to_le_bytes());
+        let motion = self
+            .primed_tnt
+            .iter()
+            .any(|entity| entity.y_offset != 0.0 || entity.vy != 0.0);
+        let version = if motion { MOTION_VERSION } else { VERSION };
+        output.extend_from_slice(&version.to_le_bytes());
         output.extend_from_slice(&[self.phase_x, self.phase_z]);
         output.extend_from_slice(&self.rng_state.to_le_bytes());
         write_varint(&mut output, self.push_limit);
@@ -680,7 +737,7 @@ impl Flyer {
             output.push(state.powered as u8);
         }
         let mut entities = self.primed_tnt.clone();
-        entities.sort_unstable_by_key(|entity| (entity.position, entity.fuse));
+        entities.sort_unstable();
         write_varint(&mut output, entities.len() as u64);
         for entity in entities {
             if !(1..=TNT_FUSE_TICKS).contains(&entity.fuse) {
@@ -688,6 +745,10 @@ impl Flyer {
             }
             normalize(entity.position)?.write(&mut output);
             output.push(entity.fuse);
+            if motion {
+                output.extend_from_slice(&entity.y_offset.to_le_bytes());
+                output.extend_from_slice(&entity.vy.to_le_bytes());
+            }
         }
         Ok(output)
     }
@@ -698,7 +759,7 @@ impl Flyer {
             return Err(invalid("invalid magic"));
         }
         let version = reader.u16()?;
-        if !matches!(version, 1 | VERSION) {
+        if !matches!(version, 1 | VERSION | MOTION_VERSION) {
             return Err(invalid(format!("unsupported version {version}")));
         }
         let phase_x = reader.byte()?;
@@ -818,10 +879,14 @@ impl Flyer {
             }
             let mut previous_entity = None;
             for _ in 0..entity_count {
-                let mut entity = PrimedTnt {
-                    position: DiskCoord::from_reader(&mut reader)?.to_coord()?,
-                    fuse: reader.byte()?,
-                };
+                let mut entity = PrimedTnt::new(
+                    DiskCoord::from_reader(&mut reader)?.to_coord()?,
+                    reader.byte()?,
+                );
+                if version == MOTION_VERSION {
+                    entity.y_offset = f64::from_bits(reader.u64()?);
+                    entity.vy = f64::from_bits(reader.u64()?);
+                }
                 if previous_entity.is_some_and(|old| entity < old) {
                     return Err(invalid("primed TNT entities are not sorted"));
                 }
@@ -979,10 +1044,7 @@ mod tests {
             )
             .unwrap();
         flyer
-            .add_primed_tnt(PrimedTnt {
-                position: Coord::new(0, 4, 2),
-                fuse: 39,
-            })
+            .add_primed_tnt(PrimedTnt::new(Coord::new(0, 4, 2), 39))
             .unwrap();
         let encoded = flyer.to_bytes().unwrap();
         let loaded = Flyer::from_bytes(&encoded).unwrap();
@@ -997,10 +1059,7 @@ mod tests {
         );
         assert_eq!(
             loaded.primed_tnt(),
-            &[PrimedTnt {
-                position: Coord::new(16, 4, 2),
-                fuse: 39,
-            }]
+            &[PrimedTnt::new(Coord::new(16, 4, 2), 39)]
         );
     }
 
@@ -1008,10 +1067,7 @@ mod tests {
     fn legacy_fuses_are_capped_at_four_seconds() {
         let mut flyer = Flyer::with_defaults();
         flyer
-            .add_primed_tnt(PrimedTnt {
-                position: Coord::new(0, 0, 0),
-                fuse: 1,
-            })
+            .add_primed_tnt(PrimedTnt::new(Coord::new(0, 0, 0), 1))
             .unwrap();
         let mut bytes = flyer.to_bytes().unwrap();
         for (stored, loaded) in [(39, 39), (41, 40), (80, 40)] {

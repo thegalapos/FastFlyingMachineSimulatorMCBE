@@ -1,15 +1,16 @@
-# FastFlyer file format, version 2
+# FastFlyer file format, versions 2 and 3
 
 Files use the `.flyer` extension. All multibyte integers are little endian.
 Unsigned variable integers use seven payload bits per byte, with the high bit
 indicating another byte. Decoders reject overlong encodings and trailing data.
-Readers accept version 1 and 2; writers emit version 2.
-Older version-1-only readers cannot read files saved by version-2 writers.
+Readers accept versions 1, 2 and 3. Writers emit version 3 only when some
+primed TNT has a nonzero height offset or velocity, and version 2 otherwise.
+Older readers cannot read files of a newer version.
 
 | Field | Encoding |
 | --- | --- |
 | Magic | four ASCII bytes `FFLY` |
-| Version | `u16`, currently 2 |
+| Version | `u16`, currently 2 or 3 |
 | X phase | `u8`, 0–15 |
 | Z phase | `u8`, 0–15 |
 | RNG state | `u64` |
@@ -21,7 +22,7 @@ Older version-1-only readers cannot read files saved by version-2 writers.
 | Container-state count | unsigned variable integer (version 2) |
 | Container states | as below, sorted by coordinate `(x, y, z)` |
 | Primed-TNT count | unsigned variable integer (version 2) |
-| Primed-TNT entities | as below, sorted by position then fuse |
+| Primed-TNT entities | as below, sorted by position, fuse, offset, then velocity |
 
 Each subchunk has `chunk_x`, `chunk_z`, and `section_y` as unsigned variable
 integers, then an unsigned variable integer occupied count. It then contains
@@ -45,7 +46,10 @@ item capacity: hopper 320, chest 1728, dispenser 576. Version 1 files have no
 container or entity sections.
 
 Each primed-TNT entity has its position and fuse (`u8`, 1–40 remaining
-simulator steps; 10 steps are one second). Multiple entities may share a
+simulator steps; 10 steps are one second). Version 3 adds, for every entity, the
+height offset of its bottom above the position's `y` (IEEE 754 `f64`, in
+`[0, 1)`) and its vertical velocity (`f64`, blocks per game tick, in
+`[-2, 0]`). Both are zero in version 2. Multiple entities may share a
 position. Older version-2 writers used an 80-step fuse: readers accept stored
 values 41–80 and load them as 40. Writers never emit values above 40.
 Explosions have no seed field of their own; it is derived from the RNG state.

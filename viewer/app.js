@@ -980,7 +980,7 @@ function render() {
   if(current){
     current.metadata||=parseFlyer(current.bytes);
     for(const entity of current.metadata.primedTnt)
-      makePrimedTnt(entity.position.map((value,i)=>value+current.origin[i]),entity.fuse);
+      makePrimedTnt(entity.position.map((value,i)=>value+current.origin[i]+(i===1?entity.yOffset:0)),entity.fuse);
   }
   for(const [pos,block] of halfwayHeads)makeHalfwayHead(pos,block);
   // Detailed mode previews only the next actionable piston, never idle checks.

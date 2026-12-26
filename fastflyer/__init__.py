@@ -10,11 +10,13 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import struct
-from typing import Callable, Iterable, Iterator
+from typing import Callable, Iterable, Iterator, NamedTuple
 
 Coord = tuple[int, int, int]
 MAGIC = b"FFLY"
 VERSION = 2
+# Written only when primed TNT has a nonzero y_offset or vy.
+_MOTION_VERSION = 3
 U64_MAX = (1 << 64) - 1
 I64_MAX = (1 << 63) - 1
 
@@ -48,6 +50,23 @@ CONTAINER_CAPACITY = {
 }
 TNT_FUSE_TICKS = 40  # 4 seconds at 10 simulator steps per second
 _LEGACY_TNT_FUSE_TICKS = 80
+_MAX_TNT_FALL_SPEED = 2.0
+
+
+class PrimedTnt(NamedTuple):
+    """The bottom is at height position[1] + y_offset; vy is per game tick."""
+    position: Coord
+    fuse: int
+    y_offset: float = 0.0
+    vy: float = 0.0
+
+
+def _valid_motion(y_offset: float, vy: float) -> bool:
+    return 0 <= y_offset < 1 and -_MAX_TNT_FALL_SPEED <= vy <= 0
+
+
+def _has_motion(entities: Iterable[PrimedTnt]) -> bool:
+    return any(entity.y_offset or entity.vy for entity in entities)
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,7 +218,7 @@ class Flyer:
         self._cells: dict[Coord, Block] = {}
         self._piston_blocks: dict[Coord, tuple[Coord, ...]] = {}
         self._containers: dict[Coord, tuple[int, int, bool]] = {}
-        self._primed_tnt: list[tuple[Coord, int]] = []
+        self._primed_tnt: list[PrimedTnt] = []
         self._successful_calls: Counter[str] = Counter()
         self._failed_calls: Counter[str] = Counter()
         self._call_depth = 0
@@ -267,14 +286,18 @@ class Flyer:
         return self._containers.get(pos, (0, 0, False))[0]
 
     @_counted
-    def add_primed_tnt(self, pos: Coord, fuse: int = TNT_FUSE_TICKS) -> None:
+    def add_primed_tnt(self, pos: Coord, fuse: int = TNT_FUSE_TICKS,
+                       y_offset: float = 0.0, vy: float = 0.0) -> None:
         pos = _coord(pos)
         if type(fuse) is not int or not 1 <= fuse <= TNT_FUSE_TICKS:
             raise ValueError("TNT fuse must be 1..40 ticks")
-        self._primed_tnt.append((pos, fuse))
+        if not _valid_motion(y_offset, vy):
+            raise ValueError("invalid TNT height or velocity")
+        # Adding 0.0 turns -0.0 into 0.0, as the Rust library does.
+        self._primed_tnt.append(PrimedTnt(pos, fuse, y_offset + 0.0, vy + 0.0))
 
     @_counted
-    def primed_tnt(self) -> list[tuple[Coord, int]]:
+    def primed_tnt(self) -> list[PrimedTnt]:
         return sorted(self._primed_tnt)
 
     @_counted
@@ -365,7 +388,7 @@ class Flyer:
         self._piston_blocks = {shift(pos): tuple(shift(p) for p in blocks)
                                for pos, blocks in self._piston_blocks.items()}
         self._containers = {shift(pos): state for pos, state in self._containers.items()}
-        self._primed_tnt = [(shift(pos), fuse) for pos, fuse in self._primed_tnt]
+        self._primed_tnt = [e._replace(position=shift(e.position)) for e in self._primed_tnt]
 
     def _transform(self, point: Callable[[Coord], Coord],
                    direction: Callable[[int], int]) -> None:
@@ -379,7 +402,7 @@ class Flyer:
         self._piston_blocks = {point(pos): tuple(sorted(point(p) for p in blocks))
                                for pos, blocks in self._piston_blocks.items()}
         self._containers = {point(pos): state for pos, state in self._containers.items()}
-        self._primed_tnt = [(point(pos), fuse) for pos, fuse in self._primed_tnt]
+        self._primed_tnt = [e._replace(position=point(e.position)) for e in self._primed_tnt]
 
     @_counted
     def rotate_y(self, quarter_turns: int = 1) -> None:
@@ -417,8 +440,8 @@ class Flyer:
                                  if pos in result._cells}
         result._containers = {pos: state for pos, state in self._containers.items()
                               if pos in result._cells}
-        result._primed_tnt = [(pos, fuse) for pos, fuse in self._primed_tnt
-                              if all(min(a[i], b[i]) <= pos[i] <= max(a[i], b[i])
+        result._primed_tnt = [e for e in self._primed_tnt
+                              if all(min(a[i], b[i]) <= e.position[i] <= max(a[i], b[i])
                                      for i in range(3))]
         return result
 
@@ -443,7 +466,7 @@ class Flyer:
         extras = [(shift(pos), tuple(shift(p) for p in members))
                   for pos, members in other._piston_blocks.items()]
         containers = [(shift(pos), state) for pos, state in other._containers.items()]
-        entities = [(shift(pos), fuse) for pos, fuse in other._primed_tnt]
+        entities = [e._replace(position=shift(e.position)) for e in other._primed_tnt]
         for pos, _ in cells:
             if pos in self._cells:
                 self._containers.pop(pos, None)
@@ -467,12 +490,12 @@ class Flyer:
                    != other._containers.get(pos, (0, 0, False))}
         entities_before = Counter(self._primed_tnt)
         entities_after = Counter(other._primed_tnt)
-        entity_positions = {pos for pos, _ in entities_before.keys() | entities_after.keys()}
+        entity_positions = {e.position for e in entities_before.keys() | entities_after.keys()}
         for pos in entity_positions:
-            before = Counter({fuse: count for (entity_pos, fuse), count in entities_before.items()
-                              if entity_pos == pos})
-            after = Counter({fuse: count for (entity_pos, fuse), count in entities_after.items()
-                             if entity_pos == pos})
+            before = Counter({e: count for e, count in entities_before.items()
+                              if e.position == pos})
+            after = Counter({e: count for e, count in entities_after.items()
+                             if e.position == pos})
             if before != after:
                 changed.add(pos)
         return {"added": sorted(after - before), "removed": sorted(before - after),
@@ -480,14 +503,13 @@ class Flyer:
 
     def _normalized(self) -> tuple[
             dict[Coord, Block], dict[Coord, tuple[Coord, ...]],
-            dict[Coord, tuple[int, int, bool]], list[tuple[Coord, int]]]:
+            dict[Coord, tuple[int, int, bool]], list[PrimedTnt]]:
         coords = list(self._cells)
         coords.extend(self._containers)
-        coords.extend(pos for pos, _ in self._primed_tnt)
+        coords.extend(e.position for e in self._primed_tnt)
         for owner, members in self._piston_blocks.items():
             coords.append(owner)
             coords.extend(members)
-        coords.extend(pos for pos, _ in self._primed_tnt)
         if not coords:
             return {}, {}, {}, []
         mins = [min(pos[i] for pos in coords) for i in range(3)]
@@ -501,7 +523,7 @@ class Flyer:
         extras = {move(pos): tuple(sorted(move(member) for member in members))
                   for pos, members in self._piston_blocks.items()}
         containers = {move(pos): state for pos, state in self._containers.items()}
-        entities = sorted((move(pos), fuse) for pos, fuse in self._primed_tnt)
+        entities = sorted(e._replace(position=move(e.position)) for e in self._primed_tnt)
         return cells, extras, containers, entities
 
     @_counted
@@ -533,8 +555,10 @@ class Flyer:
                     or type(powered) is not bool
                     or (powered and block is not None and block.kind != Kind.DISPENSER)):
                 problems.append(f"{pos}: invalid container state")
-        if any(not 1 <= fuse <= TNT_FUSE_TICKS for _, fuse in self._primed_tnt):
+        if any(not 1 <= e.fuse <= TNT_FUSE_TICKS for e in self._primed_tnt):
             problems.append("primed TNT fuse must be 1..40 ticks")
+        if not all(_valid_motion(e.y_offset, e.vy) for e in self._primed_tnt):
+            problems.append("invalid primed TNT height or velocity")
         return problems
 
     @_counted
@@ -564,8 +588,10 @@ class Flyer:
             key = (x // 16, z // 16, y // 16)
             index = ((y & 15) << 8) | ((z & 15) << 4) | (x & 15)
             sections.setdefault(key, []).append((index, block.encode()))
+        motion = _has_motion(entities)
+        version = _MOTION_VERSION if motion else VERSION
         data = bytearray(MAGIC)
-        data.extend(struct.pack("<HBBQ", VERSION, self.phase_x, self.phase_z, self.rng_state))
+        data.extend(struct.pack("<HBBQ", version, self.phase_x, self.phase_z, self.rng_state))
         data.extend(_varint(self.push_limit))
         data.extend(_varint(len(sections)))
         for key in sorted(sections):
@@ -592,10 +618,12 @@ class Flyer:
             data.extend(_varint(count))
             data.extend((cooldown, int(powered)))
         data.extend(_varint(len(entities)))
-        for pos, fuse in entities:
+        for pos, fuse, y_offset, vy in entities:
             for number in pos:
                 data.extend(_varint(number))
             data.append(fuse)
+            if motion:
+                data.extend(struct.pack("<dd", y_offset, vy))
         return bytes(data)
 
     @classmethod
@@ -604,7 +632,7 @@ class Flyer:
         if reader.take(4) != MAGIC:
             raise FormatError("invalid magic")
         version, phase_x, phase_z, rng_state = struct.unpack("<HBBQ", reader.take(12))
-        if version not in (1, VERSION):
+        if version not in (1, VERSION, _MOTION_VERSION):
             raise FormatError(f"unsupported version {version}")
         try:
             flyer = cls(phase_x, phase_z, rng_state, reader.varint())
@@ -678,13 +706,19 @@ class Flyer:
             for _ in range(entity_count):
                 pos = (reader.varint(), reader.varint(), reader.varint())
                 fuse = reader.byte()
-                entity = (pos, fuse)
+                y_offset = vy = 0.0
+                if version == _MOTION_VERSION:
+                    y_offset, vy = struct.unpack("<dd", reader.take(16))
+                entity = PrimedTnt(pos, fuse, y_offset, vy)
                 if previous_entity is not None and entity < previous_entity:
                     raise FormatError("primed TNT entities are not sorted")
                 previous_entity = entity
                 if not 1 <= fuse <= _LEGACY_TNT_FUSE_TICKS:
                     raise FormatError("invalid primed TNT fuse")
-                flyer._primed_tnt.append((pos, min(fuse, TNT_FUSE_TICKS)))
+                if not _valid_motion(y_offset, vy):
+                    raise FormatError("invalid primed TNT height or velocity")
+                flyer._primed_tnt.append(PrimedTnt(
+                    pos, min(fuse, TNT_FUSE_TICKS), y_offset + 0.0, vy + 0.0))
         if reader.remaining():
             raise FormatError("trailing bytes")
         flyer._successful_calls["load"] += 1
@@ -706,7 +740,7 @@ class Flyer:
     def to_json(self, indent: int | None = 2) -> str:
         """Human-readable view of the current editor coordinates and state."""
         data = {
-            "format_version": VERSION,
+            "format_version": _MOTION_VERSION if _has_motion(self._primed_tnt) else VERSION,
             "phase_x": self.phase_x,
             "phase_z": self.phase_z,
             "rng_state": self.rng_state,
@@ -727,10 +761,7 @@ class Flyer:
                  "cooldown": state[1], "powered": state[2]}
                 for pos, state in sorted(self._containers.items())
             ],
-            "primed_tnt": [
-                {"position": pos, "fuse": fuse}
-                for pos, fuse in sorted(self._primed_tnt)
-            ],
+            "primed_tnt": [e._asdict() for e in sorted(self._primed_tnt)],
         }
         return json.dumps(data, indent=indent)
 
@@ -785,5 +816,5 @@ class _Reader:
 
 __all__ = [
     "Block", "CONTAINER_CAPACITY", "Coord", "DIRECTIONS", "Flyer",
-    "FormatError", "Kind", "TNT_FUSE_TICKS",
+    "FormatError", "Kind", "PrimedTnt", "TNT_FUSE_TICKS",
 ]
