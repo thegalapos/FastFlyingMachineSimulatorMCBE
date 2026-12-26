@@ -24,12 +24,49 @@ for deterministic results.
 
 A dispenser fires on a rising signal from an adjacent redstone block or rod,
 or an adjacent powered observer facing the dispenser. It consumes one TNT and
-creates a primed-TNT entity in the block in front of it with an 80-tick fuse.
-The dispenser does not fire repeatedly while the signal remains on. Primed TNT
-does not move and does not damage blocks in this iteration; when its fuse
-expires it is removed and `TickReport::tnt_detonations` is incremented. This
-keeps inventory and timing available for future blast modeling without
-claiming explosion behavior is simulated yet.
+creates a primed-TNT entity in the block in front of it with a 40-step fuse
+(4 seconds at 10 steps per second). The dispenser does not fire repeatedly
+while the signal remains on. Primed TNT does not move yet.
+
+## Explosions
+
+TNT explodes on the 40th step after it was primed, at the start of the step,
+and `TickReport::tnt_detonations` is incremented. The blast has power 4 and is
+centred at the bottom centre of the TNT's cell, raised by 0.06125. One ray goes
+through each of the 1352 surface points of a 16×16×16 grid, with its own
+strength `4 × random(0.7..1.3)`. While its strength is positive, a ray samples
+its cell: a block there subtracts `(blast resistance + 0.3) × 0.3` and is
+destroyed if strength remains positive. The ray then advances 0.3 blocks and
+loses 0.225. All rays of one explosion finish before its blocks are removed.
+TNT expiring on the same step explodes one at a time in entity order, so later
+blasts see earlier craters.
+
+Ray strengths come from a SplitMix64 stream seeded by the saved RNG state; it
+does not advance that state, so piston order is unaffected. The same state
+gives the same crater, independent of the flyer's coordinates.
+
+Destroying an extended (state 1 or 2) piston also destroys its arm, and the
+reverse. Blocks a destroyed piston was moving stop moving where they are.
+Destroyed cells are block updates for observers. Container contents vanish.
+There are no drops, liquids or entity damage.
+
+Bedrock blast resistance, from minecraft.wiki:
+
+| Block | Resistance |
+| --- | --- |
+| [Slime](https://minecraft.wiki/w/Slime_Block), [honey](https://minecraft.wiki/w/Honey_Block) | 0 |
+| [Moving block](https://minecraft.wiki/w/Piston/Technical_components) (any block in motion) | 0 |
+| [Glass](https://minecraft.wiki/w/Glass) | 0.3 |
+| [Glazed terracotta](https://minecraft.wiki/w/Glazed_Terracotta) | 1.4 |
+| [Piston, sticky piston](https://minecraft.wiki/w/Bedrock_Edition_1.20.30) | 1.5 |
+| [Piston arm](https://minecraft.wiki/w/Piston/Technical_components) | 1.5 |
+| [Chest](https://minecraft.wiki/w/Chest) | 2.5 |
+| [Observer](https://minecraft.wiki/w/Observer) | 3 |
+| [Dispenser](https://minecraft.wiki/w/Dispenser) | 3.5 |
+| [Hopper](https://minecraft.wiki/w/Hopper) | 4.8 |
+| [Smooth stone](https://minecraft.wiki/w/Smooth_Stone) | 6 |
+| [Block of redstone](https://minecraft.wiki/w/Block_of_Redstone) | 6 |
+| [Rod (lightning rod)](https://minecraft.wiki/w/Lightning_Rod) | 6 |
 
 ## Power stage
 

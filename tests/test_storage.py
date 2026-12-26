@@ -104,7 +104,7 @@ class StorageTests(unittest.TestCase):
             flyer.set_tnt_count((0, 0, 0), 64)
             flyer.set_tnt_count((1, 0, 0), 128)
             flyer.set_tnt_count((2, 0, 0), 3)
-            flyer.add_primed_tnt((-1, 1, 0), 79)
+            flyer.add_primed_tnt((-1, 1, 0), 39)
             flyer.save(source)
             subprocess.run(["cargo", "run", "--quiet", "--bin", "fastflyer-sim", "--",
                             str(source), str(rewritten), "0"], check=True,
@@ -140,11 +140,14 @@ class StorageTests(unittest.TestCase):
         hopper = (0, 0, 0)
         flyer.set(hopper, Block.hopper(5))
         flyer.set_tnt_count(hopper, 64)
-        flyer.add_primed_tnt((-1, 4, 2), 79)
+        flyer.add_primed_tnt((-1, 4, 2), 39)
         loaded = Flyer.from_bytes(flyer.to_bytes())
         self.assertEqual(loaded.get_tnt_count((16, 0, 0)), 64)
-        self.assertEqual(loaded.primed_tnt(), [((15, 4, 2), 79)])
+        self.assertEqual(loaded.primed_tnt(), [((15, 4, 2), 39)])
         self.assertEqual(loaded.to_bytes(), flyer.to_bytes())
+        # The entity fuse is the final byte; old files stored up to 80.
+        legacy = Flyer.from_bytes(flyer.to_bytes()[:-1] + bytes([80]))
+        self.assertEqual(legacy.primed_tnt(), [((15, 4, 2), 40)])
         with self.assertRaises(ValueError):
             flyer.set_tnt_count(hopper, 321)
 
