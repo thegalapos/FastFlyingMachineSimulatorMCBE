@@ -44,8 +44,11 @@ dispensers may have `powered=1`. TNT counts are bounded by the container's
 item capacity: hopper 320, chest 1728, dispenser 576. Version 1 files have no
 container or entity sections.
 
-Each primed-TNT entity has its position and fuse (`u8`, 1–80 ticks). Multiple
-entities may share a position.
+Each primed-TNT entity has its position and fuse (`u8`, 1–40 remaining
+simulator steps; 10 steps are one second). Multiple entities may share a
+position. Older version-2 writers used an 80-step fuse: readers accept stored
+values 41–80 and load them as 40. Writers never emit values above 40.
+Explosions have no seed field of their own; it is derived from the RNG state.
 
 Cell bits:
 

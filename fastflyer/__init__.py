@@ -46,7 +46,8 @@ CONTAINER_CAPACITY = {
     Kind.CHEST: 27 * 64,
     Kind.DISPENSER: 9 * 64,
 }
-TNT_FUSE_TICKS = 80
+TNT_FUSE_TICKS = 40  # 4 seconds at 10 simulator steps per second
+_LEGACY_TNT_FUSE_TICKS = 80
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,7 +270,7 @@ class Flyer:
     def add_primed_tnt(self, pos: Coord, fuse: int = TNT_FUSE_TICKS) -> None:
         pos = _coord(pos)
         if type(fuse) is not int or not 1 <= fuse <= TNT_FUSE_TICKS:
-            raise ValueError("TNT fuse must be 1..80 ticks")
+            raise ValueError("TNT fuse must be 1..40 ticks")
         self._primed_tnt.append((pos, fuse))
 
     @_counted
@@ -533,7 +534,7 @@ class Flyer:
                     or (powered and block is not None and block.kind != Kind.DISPENSER)):
                 problems.append(f"{pos}: invalid container state")
         if any(not 1 <= fuse <= TNT_FUSE_TICKS for _, fuse in self._primed_tnt):
-            problems.append("primed TNT fuse must be 1..80 ticks")
+            problems.append("primed TNT fuse must be 1..40 ticks")
         return problems
 
     @_counted
@@ -681,9 +682,9 @@ class Flyer:
                 if previous_entity is not None and entity < previous_entity:
                     raise FormatError("primed TNT entities are not sorted")
                 previous_entity = entity
-                if not 1 <= fuse <= TNT_FUSE_TICKS:
+                if not 1 <= fuse <= _LEGACY_TNT_FUSE_TICKS:
                     raise FormatError("invalid primed TNT fuse")
-                flyer._primed_tnt.append(entity)
+                flyer._primed_tnt.append((pos, min(fuse, TNT_FUSE_TICKS)))
         if reader.remaining():
             raise FormatError("trailing bytes")
         flyer._successful_calls["load"] += 1

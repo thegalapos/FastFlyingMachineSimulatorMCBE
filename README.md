@@ -41,8 +41,9 @@ Container contents panel. The Python API provides `Block.hopper(direction)`,
 `Block.dispenser(direction)`, `Block(Kind.CHEST)`, and
 `flyer.set_tnt_count(pos, count)`. Version-2 files preserve inventories and
 primed-TNT fuses; version-1 files remain readable, but older version-1-only
-editors cannot open files saved by this version. TNT blast damage and entity
-movement are not simulated yet.
+editors cannot open files saved by this version. Primed TNT explodes after
+4 seconds and destroys blocks ([rules](SIMULATION.md#explosions)); TNT movement
+and entity damage are not simulated.
 
 Rust example:
 

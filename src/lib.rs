@@ -17,6 +17,9 @@ use std::path::Path;
 
 const MAGIC: &[u8; 4] = b"FFLY";
 const VERSION: u16 = 2;
+/// Four seconds at 10 simulator steps per second.
+pub const TNT_FUSE_TICKS: u8 = 40;
+const LEGACY_TNT_FUSE_TICKS: u8 = 80;
 
 #[derive(Debug)]
 pub enum Error {
@@ -432,8 +435,8 @@ impl Flyer {
     }
 
     pub fn add_primed_tnt(&mut self, entity: PrimedTnt) -> Result<(), Error> {
-        if !(1..=80).contains(&entity.fuse) {
-            return Err(invalid("TNT fuse must be 1..80 ticks"));
+        if !(1..=TNT_FUSE_TICKS).contains(&entity.fuse) {
+            return Err(invalid("TNT fuse must be 1..40 ticks"));
         }
         self.primed_tnt.push(entity);
         self.primed_tnt.sort_unstable();
@@ -680,8 +683,8 @@ impl Flyer {
         entities.sort_unstable_by_key(|entity| (entity.position, entity.fuse));
         write_varint(&mut output, entities.len() as u64);
         for entity in entities {
-            if !(1..=80).contains(&entity.fuse) {
-                return Err(invalid("TNT fuse must be 1..80 ticks"));
+            if !(1..=TNT_FUSE_TICKS).contains(&entity.fuse) {
+                return Err(invalid("TNT fuse must be 1..40 ticks"));
             }
             normalize(entity.position)?.write(&mut output);
             output.push(entity.fuse);
@@ -815,7 +818,7 @@ impl Flyer {
             }
             let mut previous_entity = None;
             for _ in 0..entity_count {
-                let entity = PrimedTnt {
+                let mut entity = PrimedTnt {
                     position: DiskCoord::from_reader(&mut reader)?.to_coord()?,
                     fuse: reader.byte()?,
                 };
@@ -823,6 +826,10 @@ impl Flyer {
                     return Err(invalid("primed TNT entities are not sorted"));
                 }
                 previous_entity = Some(entity);
+                // Older writers used an 80-step fuse.
+                if entity.fuse <= LEGACY_TNT_FUSE_TICKS {
+                    entity.fuse = entity.fuse.min(TNT_FUSE_TICKS);
+                }
                 flyer.add_primed_tnt(entity)?;
             }
         }
@@ -974,7 +981,7 @@ mod tests {
         flyer
             .add_primed_tnt(PrimedTnt {
                 position: Coord::new(0, 4, 2),
-                fuse: 79,
+                fuse: 39,
             })
             .unwrap();
         let encoded = flyer.to_bytes().unwrap();
@@ -992,9 +999,28 @@ mod tests {
             loaded.primed_tnt(),
             &[PrimedTnt {
                 position: Coord::new(16, 4, 2),
-                fuse: 79,
+                fuse: 39,
             }]
         );
+    }
+
+    #[test]
+    fn legacy_fuses_are_capped_at_four_seconds() {
+        let mut flyer = Flyer::with_defaults();
+        flyer
+            .add_primed_tnt(PrimedTnt {
+                position: Coord::new(0, 0, 0),
+                fuse: 1,
+            })
+            .unwrap();
+        let mut bytes = flyer.to_bytes().unwrap();
+        for (stored, loaded) in [(39, 39), (41, 40), (80, 40)] {
+            *bytes.last_mut().unwrap() = stored;
+            let flyer = Flyer::from_bytes(&bytes).unwrap();
+            assert_eq!(flyer.primed_tnt()[0].fuse, loaded);
+        }
+        *bytes.last_mut().unwrap() = 81;
+        assert!(Flyer::from_bytes(&bytes).is_err());
     }
 
     #[test]

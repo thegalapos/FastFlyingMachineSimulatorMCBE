@@ -8,6 +8,32 @@ use crate::{Block, Coord, Error, Flyer, Kind};
 
 type Chunk = (i64, i64);
 
+/// Keeps explosion randomness separate from the piston-order stream.
+const EXPLOSION_SEED_SALT: u64 = 0xe7037ed1a0b428db;
+const TNT_POWER: f64 = 4.0;
+const RAY_STEP: f64 = 0.3;
+const RAY_DECAY: f64 = 0.225;
+
+/// Bedrock blast resistance, as listed on minecraft.wiki. A block being moved
+/// is a "moving block" there, whatever it carries.
+fn blast_resistance(block: Block) -> f64 {
+    if block.moving() {
+        return 0.0;
+    }
+    match block.kind() {
+        Kind::Slime | Kind::Honey => 0.0,
+        Kind::Glass => 0.3,
+        Kind::GlazedTerracotta => 1.4,
+        Kind::Piston | Kind::PistonArm => 1.5,
+        Kind::Chest => 2.5,
+        Kind::Observer => 3.0,
+        Kind::Dispenser => 3.5,
+        Kind::Hopper => 4.8,
+        // The rod is a lightning rod.
+        Kind::SmoothStone | Kind::RedstoneBlock | Kind::Rod => 6.0,
+    }
+}
+
 const DIRECTIONS: [(i64, i64, i64); 6] = [
     (1, 0, 0),
     (-1, 0, 0),
@@ -319,8 +345,13 @@ impl Flyer {
         mut prescribed: Option<&mut PrescribedTick<'_>>,
     ) -> Result<TickReport, Error> {
         let mut report = TickReport::default();
-        self.tick_primed_tnt(&mut report);
         let mut updates = HashSet::new();
+        let destroyed = self.tick_primed_tnt(&mut report, &mut updates)?;
+        if let Some(state) = prescribed.as_deref_mut() {
+            for movement in state.pending.iter_mut() {
+                movement.destinations.retain(|pos| !destroyed.contains(pos));
+            }
+        }
         self.tick_containers(&mut report, &mut updates)?;
         let powered = self.power_stage(&mut updates);
         report.powered_pistons = powered.len();
@@ -957,17 +988,134 @@ impl Flyer {
         false
     }
 
-    fn tick_primed_tnt(&mut self, report: &mut TickReport) {
+    /// Count down fuses and explode expired TNT one at a time, in entity order.
+    /// Returns the destroyed cells.
+    fn tick_primed_tnt(
+        &mut self,
+        report: &mut TickReport,
+        updates: &mut HashSet<Coord>,
+    ) -> Result<HashSet<Coord>, Error> {
         let mut remaining = Vec::with_capacity(self.primed_tnt.len());
+        let mut exploding = Vec::new();
         for mut entity in self.primed_tnt.drain(..) {
             if entity.fuse == 1 {
-                report.tnt_detonations += 1;
+                exploding.push(entity.position);
             } else {
                 entity.fuse -= 1;
                 remaining.push(entity);
             }
         }
         self.primed_tnt = remaining;
+        report.tnt_detonations += exploding.len();
+
+        // Derived from the saved state without advancing it.
+        let mut seeds = ShuffleRng(self.rng_state ^ EXPLOSION_SEED_SALT);
+        let mut destroyed = HashSet::new();
+        for position in exploding {
+            let crater = self.blast_crater(position, ShuffleRng(seeds.next()));
+            self.destroy_blocks(crater, &mut destroyed)?;
+        }
+        updates.extend(destroyed.iter().copied());
+        Ok(destroyed)
+    }
+
+    /// Cast every ray against the unmodified world and collect the blocks hit
+    /// with strength to spare.
+    fn blast_crater(&self, cell: Coord, mut rng: ShuffleRng) -> BTreeSet<Coord> {
+        let mut crater = BTreeSet::new();
+        for x in 0..16 {
+            for y in 0..16 {
+                for z in 0..16 {
+                    if ![x, y, z].iter().any(|&v| v == 0 || v == 15) {
+                        continue;
+                    }
+                    let ray = [x, y, z].map(|v| f64::from(v) / 15.0 * 2.0 - 1.0);
+                    let length = ray.iter().map(|v| v * v).sum::<f64>().sqrt();
+                    let step = ray.map(|v| v / length * RAY_STEP);
+                    let random = (rng.next() >> 11) as f64 / (1u64 << 53) as f64;
+                    let mut strength = TNT_POWER * (0.7 + 0.6 * random);
+                    // Relative to the TNT's cell, so craters survive translation.
+                    let mut point = [0.5_f64, 0.06125, 0.5];
+                    while strength > 0.0 {
+                        let step_offset = (
+                            point[0].floor() as i64,
+                            point[1].floor() as i64,
+                            point[2].floor() as i64,
+                        );
+                        let Some(pos) = offset(cell, step_offset) else {
+                            break;
+                        };
+                        if let Some(block) = self.get(pos) {
+                            strength -= (blast_resistance(block) + 0.3) * 0.3;
+                            if strength > 0.0 {
+                                crater.insert(pos);
+                            }
+                        }
+                        for (value, delta) in point.iter_mut().zip(step) {
+                            *value += delta;
+                        }
+                        strength -= RAY_DECAY;
+                    }
+                }
+            }
+        }
+        crater
+    }
+
+    /// Remove a crater, taking the other half of any extended piston with it
+    /// and releasing blocks that a destroyed piston was moving.
+    fn destroy_blocks(
+        &mut self,
+        mut crater: BTreeSet<Coord>,
+        destroyed: &mut HashSet<Coord>,
+    ) -> Result<(), Error> {
+        let extended_front = |flyer: &Flyer, pos: Coord| {
+            let block = flyer
+                .get(pos)
+                .filter(|block| block.kind() == Kind::Piston && matches!(block.state(), 1 | 2))?;
+            offset(pos, DIRECTIONS[block.direction() as usize]).filter(|&front| {
+                flyer
+                    .get(front)
+                    .is_some_and(|arm| arm.kind() == Kind::PistonArm)
+            })
+        };
+        for pos in crater.clone() {
+            if let Some(arm) = extended_front(self, pos) {
+                crater.insert(arm);
+            }
+            if self.get(pos).map(Block::kind) == Some(Kind::PistonArm) {
+                for &direction in &DIRECTIONS {
+                    if let Some(base) = offset(pos, opposite(direction)) {
+                        if extended_front(self, base) == Some(pos) {
+                            crater.insert(base);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut released = BTreeSet::new();
+        for &pos in &crater {
+            released.extend(self.piston_blocks(pos).iter().copied());
+        }
+        for &pos in &crater {
+            self.remove(pos);
+            destroyed.insert(pos);
+        }
+        for list in self.piston_blocks.values_mut() {
+            list.retain(|member| !crater.contains(member));
+        }
+        self.piston_blocks.retain(|_, list| !list.is_empty());
+        for member in released {
+            let still_owned = self
+                .piston_blocks
+                .values()
+                .any(|list| list.contains(&member));
+            if !still_owned && self.get(member).is_some_and(|block| block.moving()) {
+                self.finish_moved_block(member);
+            }
+        }
+        Ok(())
     }
 
     fn tick_containers(
@@ -994,7 +1142,7 @@ impl Flyer {
                     .ok_or_else(|| Error::Format("dispenser position overflow".into()))?;
                 self.add_primed_tnt(crate::PrimedTnt {
                     position: spawn,
-                    fuse: 80,
+                    fuse: crate::TNT_FUSE_TICKS,
                 })?;
                 report.tnt_dispensed += 1;
             }
@@ -2308,7 +2456,104 @@ mod tests {
     }
 
     #[test]
-    fn dispenser_fires_on_power_edge_and_primes_tnt_for_eighty_ticks() {
+    fn tnt_explodes_on_exactly_step_forty() {
+        let mut flyer = Flyer::with_defaults();
+        let target = Coord::new(1, 0, 0);
+        flyer.set(target, plain(Kind::Slime));
+        flyer
+            .add_primed_tnt(crate::PrimedTnt {
+                position: Coord::new(0, 0, 0),
+                fuse: crate::TNT_FUSE_TICKS,
+            })
+            .unwrap();
+        for _ in 1..40 {
+            assert_eq!(flyer.tick().unwrap().tnt_detonations, 0);
+        }
+        assert!(flyer.get(target).is_some());
+        assert_eq!(flyer.tick().unwrap().tnt_detonations, 1);
+        assert!(flyer.get(target).is_none());
+    }
+
+    fn explode_at_origin(flyer: &mut Flyer) {
+        flyer
+            .add_primed_tnt(crate::PrimedTnt {
+                position: Coord::new(0, 0, 0),
+                fuse: 1,
+            })
+            .unwrap();
+        flyer.tick().unwrap();
+    }
+
+    #[test]
+    fn craters_are_seeded_and_leave_piston_order_alone() {
+        let crater = |seed| {
+            let mut flyer = Flyer::new(0, 0, seed, 12).unwrap();
+            for x in -4..=4 {
+                for y in -4..=4 {
+                    for z in -4..=4 {
+                        flyer.set(Coord::new(x, y, z), plain(Kind::Glass));
+                    }
+                }
+            }
+            explode_at_origin(&mut flyer);
+            let mut without_tnt = Flyer::new(0, 0, seed, 12).unwrap();
+            without_tnt.tick().unwrap();
+            assert_eq!(flyer.rng_state, without_tnt.rng_state);
+            flyer.blocks()
+        };
+        assert_eq!(crater(7), crater(7));
+        assert_ne!(crater(7), crater(8));
+    }
+
+    #[test]
+    fn destroying_either_half_of_a_piston_removes_both_and_releases_its_load() {
+        for arm_hit in [false, true] {
+            let mut flyer = Flyer::with_defaults();
+            // One half sits at x=2 and the other at x=3; only the named one is hit.
+            let (near, far, direction) = if arm_hit { (2, 3, 1) } else { (2, 3, 0) };
+            let (base, arm) = if arm_hit { (far, near) } else { (near, far) };
+            let base = Coord::new(base, 0, 0);
+            let arm = Coord::new(arm, 0, 0);
+            let load = Coord::new(40, 0, 0);
+            flyer.set(base, piston(direction, false, false, 1, false));
+            flyer.set(arm, plain(Kind::PistonArm));
+            flyer.set(load, plain(Kind::Slime).with_moving(true));
+            flyer.set_piston_blocks(base, vec![load]).unwrap();
+            let mut destroyed = HashSet::new();
+            let hit = if arm_hit { arm } else { base };
+            flyer
+                .destroy_blocks(BTreeSet::from([hit]), &mut destroyed)
+                .unwrap();
+            assert!(flyer.get(base).is_none() && flyer.get(arm).is_none());
+            assert!(flyer.piston_blocks(base).is_empty());
+            assert!(!flyer.get(load).unwrap().moving());
+        }
+    }
+
+    #[test]
+    fn exploded_prescribed_destination_is_dropped_from_pending_move() {
+        let mut flyer = Flyer::with_defaults();
+        flyer.set(Coord::new(1, 0, 0), plain(Kind::Slime));
+        flyer
+            .add_primed_tnt(crate::PrimedTnt {
+                position: Coord::new(0, 0, 0),
+                fuse: 2,
+            })
+            .unwrap();
+        let mut session = PrescribedSession::new(flyer);
+        let input = PrescribedMove {
+            input: Coord::new(1, 0, 0),
+            max_load: 1,
+        };
+        session
+            .tick(&[input], PrescribedOrder::AfterNatural)
+            .unwrap();
+        session.tick(&[], PrescribedOrder::AfterNatural).unwrap();
+        assert!(session.settled_flyer().unwrap().blocks().is_empty());
+    }
+
+    #[test]
+    fn dispenser_fires_on_power_edge_and_primes_tnt_for_forty_ticks() {
         let mut flyer = Flyer::with_defaults();
         let dispenser = Coord::new(1, 0, 0);
         flyer.set(dispenser, Block::dispenser(0, false).unwrap());
@@ -2330,11 +2575,11 @@ mod tests {
             flyer.primed_tnt(),
             &[crate::PrimedTnt {
                 position: Coord::new(2, 0, 0),
-                fuse: 80
+                fuse: 40
             }]
         );
         assert_eq!(flyer.tick().unwrap().tnt_dispensed, 0);
-        for _ in 0..78 {
+        for _ in 0..38 {
             assert_eq!(flyer.tick().unwrap().tnt_detonations, 0);
         }
         assert_eq!(flyer.tick().unwrap().tnt_detonations, 1);

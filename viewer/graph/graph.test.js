@@ -22,11 +22,11 @@ test('container TNT and primed entities survive browser file round trips',()=>{
   const design=flyer({'0,0,0':12,'1,0,0':(11|5<<5)});
   design.containers.set('0,0,0',{tntCount:128,cooldown:0,powered:false});
   design.containers.set('1,0,0',{tntCount:3,cooldown:8,powered:false});
-  design.primedTnt.push({position:[-1,2,0],fuse:79});
+  design.primedTnt.push({position:[-1,2,0],fuse:39});
   const bytes=serializeFlyer(design).bytes,loaded=parseFlyer(bytes);
   assert.equal(loaded.containers.get('16,0,0').tntCount,128);
   assert.equal(loaded.containers.get('17,0,0').cooldown,8);
-  assert.deepEqual(loaded.primedTnt,[{position:[15,2,0],fuse:79}]);
+  assert.deepEqual(loaded.primedTnt,[{position:[15,2,0],fuse:39}]);
   assert.deepEqual(serializeFlyer(loaded).bytes,bytes);
 });
 

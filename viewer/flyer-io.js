@@ -74,7 +74,9 @@ export function parseFlyer(raw){
          (previousEntity&&compare(previousEntity.slice(0,3),entity.position)>0)||
          (previousEntity&&compare(previousEntity.slice(0,3),entity.position)===0&&previousEntity[3]>entity.fuse))
         throw Error('Invalid primed TNT entity');
-      previousEntity=order;primedTnt.push(entity);
+      previousEntity=order;
+      entity.fuse=Math.min(entity.fuse,40); // older writers used an 80-step fuse
+      primedTnt.push(entity);
     }
   }
   if(offset!==bytes.length)throw Error('Unexpected trailing .flyer data');
@@ -143,7 +145,7 @@ export function serializeFlyer(flyer){
     .sort((a,b)=>compare(a.position,b.position)||a.fuse-b.fuse);
   varint(entities.length);
   for(const entity of entities){
-    if(!Number.isInteger(entity.fuse)||entity.fuse<1||entity.fuse>80)throw Error('Invalid primed TNT fuse');
+    if(!Number.isInteger(entity.fuse)||entity.fuse<1||entity.fuse>40)throw Error('Invalid primed TNT fuse');
     position(entity.position);u8(entity.fuse);
   }
   return {bytes:new Uint8Array(bytes),shift};

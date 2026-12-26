@@ -60,7 +60,7 @@ fn container_flyers_fall_back_to_reference_and_preserve_inventory() {
     original
         .add_primed_tnt(fastflyer::PrimedTnt {
             position: Coord::new(4, 0, 0),
-            fuse: 80,
+            fuse: fastflyer::TNT_FUSE_TICKS,
         })
         .unwrap();
 
@@ -69,6 +69,24 @@ fn container_flyers_fall_back_to_reference_and_preserve_inventory() {
     assert!(fast.window_size().is_none());
     assert_eq!(reference.tick().unwrap(), fast.tick().unwrap());
     same_state(&reference, &fast.to_flyer()).unwrap();
+}
+
+#[test]
+fn explosions_match_reference() {
+    let mut flyer = Flyer::with_defaults();
+    for x in -2..=2 {
+        flyer.set(
+            Coord::new(x, 0, 0),
+            fastflyer::Block::plain(Kind::Slime, false).unwrap(),
+        );
+    }
+    flyer
+        .add_primed_tnt(fastflyer::PrimedTnt {
+            position: Coord::new(0, 1, 0),
+            fuse: 2,
+        })
+        .unwrap();
+    check_flyer(&flyer, 4).unwrap();
 }
 
 /// Two facing observers form a clock, and a third watches one of them. A
