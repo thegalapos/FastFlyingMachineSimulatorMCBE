@@ -15,6 +15,15 @@ const TNT_POWER: f64 = 4.0;
 const TNT_GRAVITY: f64 = 0.04;
 const TNT_DRAG: f64 = 0.98;
 const GAME_TICKS_PER_STEP: usize = 2;
+/// Width and height of the primed TNT collision box.
+const TNT_SIZE: f64 = 0.98;
+/// Slack for rounding when testing which cells the box touches.
+const COLLISION_EPSILON: f64 = 1e-7;
+/// Upward and horizontal speed of newly dispensed TNT, blocks per game tick.
+const TNT_LAUNCH_VY: f64 = 0.2;
+const TNT_LAUNCH_SPEED: f64 = 0.02;
+/// Keeps launch angles separate from the other random streams.
+const LAUNCH_SEED_SALT: u64 = 0x8ebc6af09c88c6e3;
 /// Height of the blast centre above the bottom of the TNT.
 const BLAST_HEIGHT: f64 = 0.06125;
 const RAY_STEP: f64 = 0.3;
@@ -994,35 +1003,92 @@ impl Flyer {
         false
     }
 
-    /// Apply one step of gravity. Primed TNT only moves vertically and stops on
-    /// the top of the first non-moving block whose top it would cross.
-    fn fall_primed_tnt(&self, entity: &mut crate::PrimedTnt) {
+    /// Apply one step of gravity, movement and drag to primed TNT. Each axis
+    /// (Y, X, Z) is moved on its own and stopped by non-moving blocks.
+    fn move_primed_tnt(&self, entity: &mut crate::PrimedTnt) {
         for _ in 0..GAME_TICKS_PER_STEP {
             entity.vy -= TNT_GRAVITY;
-            // Heights are relative to the bottom of the current cell.
-            let mut y = entity.y_offset + entity.vy;
-            let mut top = 0;
-            while y <= top as f64 {
-                let below = offset(entity.position, (0, top - 1, 0));
-                if below
-                    .and_then(|pos| self.get(pos))
-                    .is_some_and(|block| !block.moving())
-                {
-                    y = top as f64;
-                    entity.vy = 0.0;
+            for axis in [1, 0, 2] {
+                self.move_tnt_axis(entity, axis);
+            }
+            entity.vx *= TNT_DRAG;
+            entity.vy *= TNT_DRAG;
+            entity.vz *= TNT_DRAG;
+        }
+    }
+
+    fn move_tnt_axis(&self, entity: &mut crate::PrimedTnt, axis: usize) {
+        // All coordinates are relative to the current cell.
+        let offsets = [entity.x_offset, entity.y_offset, entity.z_offset];
+        let below = [TNT_SIZE / 2.0, 0.0, TNT_SIZE / 2.0];
+        let above = [TNT_SIZE / 2.0, TNT_SIZE, TNT_SIZE / 2.0];
+        let delta = [entity.vx, entity.vy, entity.vz][axis];
+        if delta == 0.0 {
+            return;
+        }
+        // Cells the box overlaps on the two other axes.
+        let mut span = [(0, 0); 3];
+        for other in 0..3 {
+            span[other] = (
+                (offsets[other] - below[other] + COLLISION_EPSILON).floor() as i64,
+                (offsets[other] + above[other] - COLLISION_EPSILON).floor() as i64,
+            );
+        }
+        let solid_layer = |layer: i64| {
+            let mut span = span;
+            span[axis] = (layer, layer);
+            (span[0].0..=span[0].1).any(|x| {
+                (span[1].0..=span[1].1).any(|y| {
+                    (span[2].0..=span[2].1).any(|z| {
+                        offset(entity.position, (x, y, z))
+                            .and_then(|pos| self.get(pos))
+                            .is_some_and(|block| !block.moving())
+                    })
+                })
+            })
+        };
+        // Only blocks ahead of the leading face count; overlapping ones are ignored.
+        let mut target = offsets[axis] + delta;
+        let mut hit = false;
+        if delta > 0.0 {
+            let face = offsets[axis] + above[axis];
+            let mut layer = (face - COLLISION_EPSILON).ceil() as i64;
+            while (layer as f64) < face + delta {
+                if solid_layer(layer) {
+                    target = layer as f64 - above[axis];
+                    hit = true;
                     break;
                 }
-                top -= 1;
+                layer += 1;
             }
-            let cells = y.floor();
-            entity.position.y = entity.position.y.saturating_add(cells as i64);
-            entity.y_offset = y - cells;
-            // A tiny negative height can round up to a whole cell.
-            if entity.y_offset >= 1.0 {
-                entity.position.y = entity.position.y.saturating_add(1);
-                entity.y_offset = 0.0;
+        } else {
+            let face = offsets[axis] - below[axis];
+            let mut layer = (face + COLLISION_EPSILON).floor() as i64 - 1;
+            while (layer + 1) as f64 >= face + delta {
+                if solid_layer(layer) {
+                    target = (layer + 1) as f64 + below[axis];
+                    hit = true;
+                    break;
+                }
+                layer -= 1;
             }
-            entity.vy *= TNT_DRAG;
+        }
+        let mut cells = target.floor();
+        let mut remainder = target - cells;
+        // A tiny negative value can round up to a whole cell.
+        if remainder >= 1.0 {
+            cells += 1.0;
+            remainder = 0.0;
+        }
+        let (position, stored, velocity) = match axis {
+            0 => (&mut entity.position.x, &mut entity.x_offset, &mut entity.vx),
+            1 => (&mut entity.position.y, &mut entity.y_offset, &mut entity.vy),
+            _ => (&mut entity.position.z, &mut entity.z_offset, &mut entity.vz),
+        };
+        *position = position.saturating_add(cells as i64);
+        *stored = remainder;
+        if hit {
+            *velocity = 0.0;
         }
     }
 
@@ -1035,9 +1101,9 @@ impl Flyer {
     ) -> Result<HashSet<Coord>, Error> {
         let mut entities = std::mem::take(&mut self.primed_tnt);
         for entity in &mut entities {
-            self.fall_primed_tnt(entity);
+            self.move_primed_tnt(entity);
         }
-        // Falling can reorder entities; saved files are always sorted.
+        // Moving can reorder entities; saved files are always sorted.
         entities.sort_unstable();
         let mut remaining = Vec::with_capacity(entities.len());
         let mut exploding = Vec::new();
@@ -1056,11 +1122,12 @@ impl Flyer {
         let mut seeds = ShuffleRng(self.rng_state ^ EXPLOSION_SEED_SALT);
         let mut destroyed = HashSet::new();
         for entity in exploding {
-            let crater = self.blast_crater(
-                entity.position,
+            let centre = [
+                entity.x_offset,
                 entity.y_offset + BLAST_HEIGHT,
-                ShuffleRng(seeds.next()),
-            );
+                entity.z_offset,
+            ];
+            let crater = self.blast_crater(entity.position, centre, ShuffleRng(seeds.next()));
             self.destroy_blocks(crater, &mut destroyed)?;
         }
         updates.extend(destroyed.iter().copied());
@@ -1069,7 +1136,7 @@ impl Flyer {
 
     /// Cast every ray against the unmodified world and collect the blocks hit
     /// with strength to spare.
-    fn blast_crater(&self, cell: Coord, height: f64, mut rng: ShuffleRng) -> BTreeSet<Coord> {
+    fn blast_crater(&self, cell: Coord, centre: [f64; 3], mut rng: ShuffleRng) -> BTreeSet<Coord> {
         let mut crater = BTreeSet::new();
         for x in 0..16 {
             for y in 0..16 {
@@ -1083,7 +1150,7 @@ impl Flyer {
                     let random = (rng.next() >> 11) as f64 / (1u64 << 53) as f64;
                     let mut strength = TNT_POWER * (0.7 + 0.6 * random);
                     // Relative to the TNT's cell, so craters survive translation.
-                    let mut point = [0.5, height, 0.5];
+                    let mut point = centre;
                     while strength > 0.0 {
                         let step_offset = (
                             point[0].floor() as i64,
@@ -1173,6 +1240,7 @@ impl Flyer {
     ) -> Result<(), Error> {
         let blocks = self.blocks();
         let mut processed_hoppers = HashSet::new();
+        let mut dispensed = Vec::new();
 
         for &(pos, block) in &blocks {
             if block.kind() != Kind::Dispenser || block.moving() {
@@ -1188,11 +1256,25 @@ impl Flyer {
                 state.tnt_count -= 1;
                 let spawn = offset(pos, DIRECTIONS[block.direction() as usize])
                     .ok_or_else(|| Error::Format("dispenser position overflow".into()))?;
-                self.add_primed_tnt(crate::PrimedTnt::new(spawn, crate::TNT_FUSE_TICKS))?;
+                dispensed.push((pos, spawn));
                 report.tnt_dispensed += 1;
             }
             state.powered = powered;
             self.set_container_state(pos, state)?;
+        }
+
+        // Block iteration order changes when saving shifts Y; coordinate order
+        // does not, so each dispenser keeps its angle.
+        dispensed.sort_unstable();
+        let mut angles = ShuffleRng(self.rng_state ^ LAUNCH_SEED_SALT);
+        for (_, spawn) in dispensed {
+            let random = (angles.next() >> 11) as f64 / (1u64 << 53) as f64;
+            let (sin, cos) = (random * std::f64::consts::TAU).sin_cos();
+            let mut entity = crate::PrimedTnt::new(spawn, crate::TNT_FUSE_TICKS);
+            entity.vx = -sin * TNT_LAUNCH_SPEED;
+            entity.vy = TNT_LAUNCH_VY;
+            entity.vz = -cos * TNT_LAUNCH_SPEED;
+            self.add_primed_tnt(entity)?;
         }
 
         for &(pos, block) in &blocks {
@@ -2611,10 +2693,11 @@ mod tests {
         let report = flyer.tick().unwrap();
         assert_eq!(report.tnt_dispensed, 1);
         assert_eq!(flyer.container_state(dispenser).tnt_count, 1);
-        assert_eq!(
-            flyer.primed_tnt(),
-            &[crate::PrimedTnt::new(Coord::new(2, 0, 0), 40)]
-        );
+        let launched = flyer.primed_tnt()[0];
+        assert_eq!(launched.position, Coord::new(2, 0, 0));
+        assert_eq!((launched.x_offset, launched.z_offset), (0.5, 0.5));
+        assert_eq!(launched.vy, 0.2);
+        assert!((launched.vx.hypot(launched.vz) - 0.02).abs() < 1e-12);
         assert_eq!(flyer.tick().unwrap().tnt_dispensed, 0);
         for _ in 0..38 {
             assert_eq!(flyer.tick().unwrap().tnt_detonations, 0);
@@ -2647,7 +2730,7 @@ mod tests {
         assert!((height(entity) - (100.0 - fallen(10))).abs() < 1e-9);
         // The fuse ends on step 40, so follow the fall on its own.
         for _ in 5..40 {
-            flyer.fall_primed_tnt(&mut entity);
+            flyer.move_primed_tnt(&mut entity);
         }
         assert!((height(entity) - (100.0 - fallen(80))).abs() < 1e-9);
     }
@@ -2676,8 +2759,92 @@ mod tests {
         flyer.set(Coord::new(0, 8, 0), plain(Kind::Glass));
         let mut entity = flyer.primed_tnt()[0];
         entity.vy = -1.96;
-        flyer.fall_primed_tnt(&mut entity);
+        flyer.move_primed_tnt(&mut entity);
         assert_eq!(entity, crate::PrimedTnt::new(Coord::new(0, 9, 0), 40));
+    }
+
+    #[test]
+    fn primed_tnt_drifts_with_drag() {
+        let flyer = tnt_at(100);
+        let mut entity = flyer.primed_tnt()[0];
+        (entity.vx, entity.vz) = (0.02, -0.02);
+        for _ in 0..40 {
+            flyer.move_primed_tnt(&mut entity);
+        }
+        // Sum of 0.02 * 0.98^n over 80 game ticks.
+        let travelled = 1.0 - 0.98_f64.powi(80);
+        let x = entity.position.x as f64 + entity.x_offset;
+        let z = entity.position.z as f64 + entity.z_offset;
+        assert!((x - 0.5 - travelled).abs() < 1e-9);
+        assert!((z - 0.5 + travelled).abs() < 1e-9);
+    }
+
+    #[test]
+    fn primed_tnt_collides_with_walls_and_ceilings() {
+        for sign in [1, -1] {
+            let mut flyer = tnt_at(0);
+            flyer.set(Coord::new(0, -1, 0), plain(Kind::Glass));
+            flyer.set(Coord::new(sign, 0, 0), plain(Kind::Glass));
+            flyer.set(Coord::new(0, 0, sign), plain(Kind::Glass));
+            flyer.set(Coord::new(0, 1, 0), plain(Kind::Glass));
+            let mut entity = flyer.primed_tnt()[0];
+            entity.vx = 0.02 * sign as f64;
+            entity.vz = 0.02 * sign as f64;
+            entity.vy = 0.2;
+            flyer.move_primed_tnt(&mut entity);
+            flyer.move_primed_tnt(&mut entity);
+            assert_eq!(entity.position, Coord::new(0, 0, 0));
+            let stopped = 0.5 + 0.01 * sign as f64;
+            assert!((entity.x_offset - stopped).abs() < 1e-12);
+            assert!((entity.z_offset - stopped).abs() < 1e-12);
+            assert_eq!((entity.vx, entity.vz), (0.0, 0.0));
+            assert!(entity.y_offset <= 0.02 + 1e-12);
+        }
+    }
+
+    #[test]
+    fn blasts_use_the_horizontal_position() {
+        // Targets seven cells either side of the TNT's cell: only the one it is
+        // off centre towards is ever within reach.
+        for (x_offset, near) in [(0.99, 7), (0.01, -7)] {
+            let (near, far) = (Coord::new(near, 0, 0), Coord::new(-near, 0, 0));
+            let mut reached = false;
+            for seed in 0..40 {
+                let mut flyer = Flyer::new(0, 0, seed, 12).unwrap();
+                flyer.set(Coord::new(0, -1, 0), plain(Kind::SmoothStone));
+                flyer.set(near, plain(Kind::Slime));
+                flyer.set(far, plain(Kind::Slime));
+                let mut entity = crate::PrimedTnt::new(Coord::new(0, 0, 0), 1);
+                entity.x_offset = x_offset;
+                flyer.add_primed_tnt(entity).unwrap();
+                flyer.tick().unwrap();
+                reached |= flyer.get(near).is_none();
+                assert!(flyer.get(far).is_some());
+            }
+            assert!(reached);
+        }
+    }
+
+    #[test]
+    fn launch_angles_are_seeded_and_differ_between_dispensers() {
+        let launch = |seed| {
+            let mut flyer = Flyer::new(0, 0, seed, 12).unwrap();
+            flyer.set(Coord::new(0, 0, 0), plain(Kind::RedstoneBlock));
+            for (x, direction) in [(1, 0), (-1, 1)] {
+                let pos = Coord::new(x, 0, 0);
+                flyer.set(pos, Block::dispenser(direction, false).unwrap());
+                let state = crate::ContainerState {
+                    tnt_count: 1,
+                    ..Default::default()
+                };
+                flyer.set_container_state(pos, state).unwrap();
+            }
+            flyer.tick().unwrap();
+            flyer.primed_tnt().to_vec()
+        };
+        assert_eq!(launch(7), launch(7));
+        assert_ne!(launch(7), launch(8));
+        assert_ne!(launch(7)[0].vx, launch(7)[1].vx);
     }
 
     #[test]
@@ -2709,6 +2876,28 @@ mod tests {
             loaded.tick().unwrap();
         }
         assert_eq!(flyer.to_bytes().unwrap(), loaded.to_bytes().unwrap());
+    }
+
+    #[test]
+    fn drifting_tnt_resumes_from_a_saved_file() {
+        let mut entity = crate::PrimedTnt::new(Coord::new(0, 5, 0), 40);
+        (entity.vx, entity.vy, entity.vz) = (0.012, 0.2, -0.016);
+        let mut flyer = Flyer::with_defaults();
+        flyer.set(Coord::new(0, 0, 0), plain(Kind::Glass));
+        flyer.add_primed_tnt(entity).unwrap();
+        for steps in [0, 5] {
+            for _ in 0..steps {
+                flyer.tick().unwrap();
+            }
+            let saved = flyer.to_bytes().unwrap();
+            assert_eq!(saved[4], 4);
+            let mut loaded = Flyer::from_bytes(&saved).unwrap();
+            assert_eq!(loaded.to_bytes().unwrap(), saved);
+            loaded.tick().unwrap();
+            flyer.tick().unwrap();
+            assert_eq!(loaded.to_bytes().unwrap(), flyer.to_bytes().unwrap());
+            flyer = loaded;
+        }
     }
 
     #[test]

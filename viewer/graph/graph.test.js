@@ -26,10 +26,14 @@ test('container TNT and primed entities survive browser file round trips',()=>{
   const bytes=serializeFlyer(design).bytes,loaded=parseFlyer(bytes);
   assert.equal(loaded.containers.get('16,0,0').tntCount,128);
   assert.equal(loaded.containers.get('17,0,0').cooldown,8);
-  assert.deepEqual(loaded.primedTnt,[{position:[15,2,0],fuse:39,yOffset:0,vy:0}]);
+  assert.deepEqual(loaded.primedTnt,[{position:[15,2,0],fuse:39,yOffset:0,vy:0,xOffset:.5,zOffset:.5,vx:0,vz:0}]);
   design.primedTnt=[{position:[-1,2,0],fuse:39,yOffset:.25,vy:-.5}];
   assert.deepEqual(parseFlyer(serializeFlyer(design).bytes).primedTnt,
-    [{position:[15,2,0],fuse:39,yOffset:.25,vy:-.5}]);
+    [{position:[15,2,0],fuse:39,yOffset:.25,vy:-.5,xOffset:.5,zOffset:.5,vx:0,vz:0}]);
+  design.primedTnt=[{position:[-1,2,0],fuse:39,yOffset:0,vy:.2,xOffset:.25,zOffset:.75,vx:.01,vz:-.02}];
+  const drifting=serializeFlyer(design).bytes;
+  assert.equal(drifting[4],4);
+  assert.deepEqual(parseFlyer(drifting).primedTnt,[{...design.primedTnt[0],position:[15,2,0]}]);
   assert.deepEqual(serializeFlyer(loaded).bytes,bytes);
 });
 

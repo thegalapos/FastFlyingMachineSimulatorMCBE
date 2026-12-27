@@ -20,8 +20,10 @@ const MAGIC: &[u8; 4] = b"FFLY";
 const VERSION: u16 = 2;
 /// Written only when primed TNT has a nonzero `y_offset` or `vy`.
 const MOTION_VERSION: u16 = 3;
+/// Written only when primed TNT moves upward or horizontally, or is off centre.
+const DRIFT_VERSION: u16 = 4;
 /// Above the speed gravity and drag can reach (1.96 blocks per game tick).
-const MAX_TNT_FALL_SPEED: f64 = 2.0;
+const MAX_TNT_SPEED: f64 = 2.0;
 /// Four seconds at 10 simulator steps per second.
 pub const TNT_FUSE_TICKS: u8 = 40;
 const LEGACY_TNT_FUSE_TICKS: u8 = 80;
@@ -361,24 +363,33 @@ pub struct ContainerState {
     pub powered: bool,
 }
 
-/// The bottom of the TNT is at height `position.y + y_offset`; `vy` is in
-/// blocks per game tick.
+/// The TNT is centred at `position.x + x_offset`, `position.z + z_offset` and
+/// its bottom is at height `position.y + y_offset`. Velocities are in blocks per
+/// game tick.
 #[derive(Clone, Copy, Debug)]
 pub struct PrimedTnt {
     pub position: Coord,
     pub fuse: u8,
     pub y_offset: f64,
     pub vy: f64,
+    pub x_offset: f64,
+    pub z_offset: f64,
+    pub vx: f64,
+    pub vz: f64,
 }
 
 impl PrimedTnt {
-    /// TNT at rest at the bottom of a cell.
+    /// TNT at rest, centred at the bottom of a cell.
     pub const fn new(position: Coord, fuse: u8) -> Self {
         Self {
             position,
             fuse,
             y_offset: 0.0,
             vy: 0.0,
+            x_offset: 0.5,
+            z_offset: 0.5,
+            vx: 0.0,
+            vz: 0.0,
         }
     }
 }
@@ -389,6 +400,10 @@ impl Ord for PrimedTnt {
             .cmp(&(other.position, other.fuse))
             .then_with(|| self.y_offset.total_cmp(&other.y_offset))
             .then_with(|| self.vy.total_cmp(&other.vy))
+            .then_with(|| self.x_offset.total_cmp(&other.x_offset))
+            .then_with(|| self.z_offset.total_cmp(&other.z_offset))
+            .then_with(|| self.vx.total_cmp(&other.vx))
+            .then_with(|| self.vz.total_cmp(&other.vz))
     }
 }
 
@@ -482,14 +497,22 @@ impl Flyer {
         if !(1..=TNT_FUSE_TICKS).contains(&entity.fuse) {
             return Err(invalid("TNT fuse must be 1..40 ticks"));
         }
-        if !(0.0..1.0).contains(&entity.y_offset)
-            || !(-MAX_TNT_FALL_SPEED..=0.0).contains(&entity.vy)
+        let offsets = [entity.x_offset, entity.y_offset, entity.z_offset];
+        let velocities = [entity.vx, entity.vy, entity.vz];
+        if offsets.iter().any(|v| !(0.0..1.0).contains(v))
+            || velocities
+                .iter()
+                .any(|v| !(-MAX_TNT_SPEED..=MAX_TNT_SPEED).contains(v))
         {
-            return Err(invalid("invalid TNT height or velocity"));
+            return Err(invalid("invalid TNT offset or velocity"));
         }
         // Turn -0.0 into 0.0 so every reader agrees on the entity order.
         entity.y_offset += 0.0;
         entity.vy += 0.0;
+        entity.x_offset += 0.0;
+        entity.z_offset += 0.0;
+        entity.vx += 0.0;
+        entity.vz += 0.0;
         self.primed_tnt.push(entity);
         self.primed_tnt.sort_unstable();
         Ok(())
@@ -671,7 +694,20 @@ impl Flyer {
             .primed_tnt
             .iter()
             .any(|entity| entity.y_offset != 0.0 || entity.vy != 0.0);
-        let version = if motion { MOTION_VERSION } else { VERSION };
+        let drift = self.primed_tnt.iter().any(|entity| {
+            entity.x_offset != 0.5
+                || entity.z_offset != 0.5
+                || entity.vx != 0.0
+                || entity.vz != 0.0
+                || entity.vy > 0.0
+        });
+        let version = if drift {
+            DRIFT_VERSION
+        } else if motion {
+            MOTION_VERSION
+        } else {
+            VERSION
+        };
         output.extend_from_slice(&version.to_le_bytes());
         output.extend_from_slice(&[self.phase_x, self.phase_z]);
         output.extend_from_slice(&self.rng_state.to_le_bytes());
@@ -745,9 +781,14 @@ impl Flyer {
             }
             normalize(entity.position)?.write(&mut output);
             output.push(entity.fuse);
-            if motion {
+            if version >= MOTION_VERSION {
                 output.extend_from_slice(&entity.y_offset.to_le_bytes());
                 output.extend_from_slice(&entity.vy.to_le_bytes());
+            }
+            if version == DRIFT_VERSION {
+                for value in [entity.x_offset, entity.z_offset, entity.vx, entity.vz] {
+                    output.extend_from_slice(&value.to_le_bytes());
+                }
             }
         }
         Ok(output)
@@ -759,7 +800,7 @@ impl Flyer {
             return Err(invalid("invalid magic"));
         }
         let version = reader.u16()?;
-        if !matches!(version, 1 | VERSION | MOTION_VERSION) {
+        if !matches!(version, 1 | VERSION | MOTION_VERSION | DRIFT_VERSION) {
             return Err(invalid(format!("unsupported version {version}")));
         }
         let phase_x = reader.byte()?;
@@ -883,9 +924,18 @@ impl Flyer {
                     DiskCoord::from_reader(&mut reader)?.to_coord()?,
                     reader.byte()?,
                 );
-                if version == MOTION_VERSION {
+                if version >= MOTION_VERSION {
                     entity.y_offset = f64::from_bits(reader.u64()?);
                     entity.vy = f64::from_bits(reader.u64()?);
+                }
+                if version == MOTION_VERSION && entity.vy > 0.0 {
+                    return Err(invalid("invalid TNT offset or velocity"));
+                }
+                if version == DRIFT_VERSION {
+                    entity.x_offset = f64::from_bits(reader.u64()?);
+                    entity.z_offset = f64::from_bits(reader.u64()?);
+                    entity.vx = f64::from_bits(reader.u64()?);
+                    entity.vz = f64::from_bits(reader.u64()?);
                 }
                 if previous_entity.is_some_and(|old| entity < old) {
                     return Err(invalid("primed TNT entities are not sorted"));
