@@ -25,6 +25,11 @@ const DRIFT_VERSION: u16 = 4;
 /// Written only when some piston has a pending start. Laid out as version 4.
 const START_VERSION: u16 = 5;
 const START_PENDING: u16 = 1 << 12;
+/// Written only when some observer has bedrock20 timing bits. Laid out as
+/// version 4.
+const OBSERVER_VERSION: u16 = 6;
+const OBSERVER_HELD: u16 = 1 << 9;
+const OBSERVER_PENDING: u16 = 1 << 10;
 /// Above the speed gravity and drag can reach (1.96 blocks per game tick).
 const MAX_TNT_SPEED: f64 = 2.0;
 /// Four seconds at 10 simulator steps per second.
@@ -211,7 +216,8 @@ impl Block {
         let state = (cell >> 10) & 3;
         match kind {
             Kind::Observer => {
-                if direction > 5 || angry || state != 0 {
+                // `angry` is the held bit and `state` bit 0 the pending bit.
+                if direction > 5 || (angry && !bit8) || state > 1 {
                     return Err(invalid("observer has unsupported state bits"));
                 }
             }
@@ -264,7 +270,35 @@ impl Block {
         self.kind() == Kind::Piston && self.0 & 0x200 != 0
     }
     pub fn state(self) -> u8 {
-        ((self.0 >> 10) & 3) as u8
+        if self.kind() == Kind::Piston {
+            ((self.0 >> 10) & 3) as u8
+        } else {
+            0
+        }
+    }
+    /// A powered observer in bedrock20 timing that stays lit until the next
+    /// C-tick, after pistons have already read it.
+    pub fn held(self) -> bool {
+        self.kind() == Kind::Observer && self.0 & OBSERVER_HELD != 0
+    }
+    /// An observer that detected an update and lights at the next C-tick.
+    pub fn pending(self) -> bool {
+        self.kind() == Kind::Observer && self.0 & OBSERVER_PENDING != 0
+    }
+    /// Set the observer timing bits; `held` requires a powered observer. No
+    /// effect on other blocks.
+    pub fn with_observer_timing(self, held: bool, pending: bool) -> Self {
+        if self.kind() != Kind::Observer {
+            return self;
+        }
+        let mut cell = self.0 & !(OBSERVER_HELD | OBSERVER_PENDING);
+        if held && self.powered() {
+            cell |= OBSERVER_HELD;
+        }
+        if pending {
+            cell |= OBSERVER_PENDING;
+        }
+        Self(cell)
     }
     /// A piston that was powered while retracted and extends at its next turn.
     pub fn starting(self) -> bool {
@@ -699,6 +733,9 @@ impl Flyer {
             })
         };
         let starting = blocks.iter().any(|(_, block)| block.starting());
+        let timed = blocks
+            .iter()
+            .any(|(_, block)| block.held() || block.pending());
         let mut sections: BTreeMap<(u64, u64, u64), Vec<(u16, u16)>> = BTreeMap::new();
         for (pos, block) in blocks {
             let pos = normalize(pos)?;
@@ -719,7 +756,9 @@ impl Flyer {
                 || entity.vz != 0.0
                 || entity.vy > 0.0
         });
-        let version = if starting {
+        let version = if timed {
+            OBSERVER_VERSION
+        } else if starting {
             START_VERSION
         } else if drift {
             DRIFT_VERSION
@@ -822,7 +861,7 @@ impl Flyer {
         let version = reader.u16()?;
         if !matches!(
             version,
-            1 | VERSION | MOTION_VERSION | DRIFT_VERSION | START_VERSION
+            1 | VERSION | MOTION_VERSION | DRIFT_VERSION | START_VERSION | OBSERVER_VERSION
         ) {
             return Err(invalid(format!("unsupported version {version}")));
         }
@@ -875,6 +914,9 @@ impl Flyer {
                 }
                 if version < START_VERSION && block.starting() {
                     return Err(invalid("pending piston starts need version 5"));
+                }
+                if version < OBSERVER_VERSION && (block.held() || block.pending()) {
+                    return Err(invalid("observer timing bits need version 6"));
                 }
                 flyer.set(coordinate, block);
             }

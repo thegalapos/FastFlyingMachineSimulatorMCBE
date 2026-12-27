@@ -18,7 +18,7 @@ function runEngine(input,tick=0,simulate=false,detailed=false) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   const pointer = wasm.ff_alloc(bytes.length);
   new Uint8Array(wasm.memory.buffer,pointer,bytes.length).set(bytes);
-  const ok = wasm.ff_run(pointer,bytes.length,tick,Number(simulate),Number(detailed));
+  const ok = wasm.ff_run(pointer,bytes.length,tick,Number(simulate),Number(detailed),Number(bedrock20));
   wasm.ff_free(pointer,bytes.length);
   const copy = (ptr,len) => new Uint8Array(wasm.memory.buffer,ptr,len).slice();
   if (!ok) throw Error(utf8.decode(copy(wasm.ff_error_ptr(),wasm.ff_error_len())));
@@ -314,6 +314,10 @@ function containerFaceMaterials(block){
 }
 
 let trace = null, stepIndex = 0, tickIndex = 0, playbackMode = 'ticks';
+// Bedrock20 timing: a tick is a game tick (odd P-tick, even C-tick), 20 per second.
+// Otherwise a tick is a redstone tick, 10 per second, as in the graph and bank.
+let bedrock20=true;
+const tickRate=()=>bedrock20?20:10;
 let movingDisplayMode='smooth',motionFrameKey='',motionStartedAt=0,motionDuration=500,motionTargetProgress=1,motionDirection=1,manualStepRendering=false;
 const movingVisuals=[],movingMarks=[];
 let viewMotion=new Map(); // position -> how far that block still has to move in this frame
@@ -385,7 +389,8 @@ let identity=null,tracked=null,selectedId=null,highlight=null,pointedAt=null;
 const lit=()=>pointedAt||highlight;
 function tickMoves(tick){
   const item=entry(tick);
-  return item.moves||=movesOf(parseFlyer(item.bytes),item.origin);
+  // A move spans a C-tick and the P-tick after it; count it once.
+  return item.moves||=bedrock20&&tick%2?[]:movesOf(parseFlyer(item.bytes),item.origin);
 }
 function trackTo(tick){
   while(tracked.tick<tick)applyMoves(tracked.at,tickMoves(++tracked.tick));
@@ -451,7 +456,9 @@ function actionOrderLabels(data,start,initialCells){
 function upcomingPistonOrder(cells){
   if(detailTrace)return actionOrderLabels(detailTrace,stepIndex,cells);
   if(orderCache?.tick!==tickIndex){
-    const current=entry(tickIndex),result=runEngine(current.bytes,tickIndex+1,true,true);
+    // Pistons only act on C-ticks, so skip a P-tick.
+    const next=bedrock20&&tickIndex%2===0?tickIndex+2:tickIndex+1;
+    const current=entry(tickIndex),result=runEngine(current.bytes,next,true,true);
     orderCache={tick:tickIndex,trace:shiftTrace(result.trace,current.origin)};
   }
   return actionOrderLabels(orderCache.trace,0,cells);
@@ -824,7 +831,8 @@ function makePrimedTnt(position,fuse){
 }
 // The tick whose entities are on screen: TNT moves and explodes at the start of a step.
 function entityTick(){return detailTrace&&stepIndex>0?detailBase+1:tickIndex;}
-const PUFF_TICKS=8;
+// Puffs last eight redstone ticks.
+const puffTicks=()=>bedrock20?16:8;
 const puffs=new THREE.Group();scene.add(puffs);
 sharedGeometries.add(new THREE.Sprite().geometry);
 // TNT on its last fuse step explodes in the next one, so past explosions follow from the history.
@@ -836,9 +844,10 @@ function makePuffs(){
       if(r<5.5+(x*5+y*3)%3)fill(`rgb(${shade},${shade},${shade})`,x,y,1,1);
     }
   });
-  for(let ago=0;ago<PUFF_TICKS;ago++){
+  for(let ago=0;ago<puffTicks();ago++){
     const item=entry(entityTick()-ago-1);
-    if(!item)continue;
+    // In bedrock20 the fuse also reads 1 on the P-tick before the explosion; count that one only.
+    if(!item||(bedrock20&&item.tick%2===0))continue;
     item.metadata||=parseFlyer(item.bytes);
     for(const entity of item.metadata.primedTnt){
       if(entity.fuse!==1)continue;
@@ -863,7 +872,7 @@ function updatePuffs(){
   const fraction=detailTrace&&stepIndex>0?stepIndex/detailTrace.steps.length
     :playing?direction*Math.min(1,playbackAccumulator):.5;
   for(const sprite of puffs.children){
-    const {ago,centre,way,size}=sprite.userData,life=Math.max(0,ago+fraction)/PUFF_TICKS;
+    const {ago,centre,way,size}=sprite.userData,life=Math.max(0,ago+fraction)/puffTicks();
     sprite.visible=life<1;
     sprite.position.copy(centre).addScaledVector(way,.5+2*Math.sqrt(life));
     sprite.scale.setScalar(size*(1+life));
@@ -947,10 +956,20 @@ function trackMovingFlash(objects){
     }
   });
 }
+// In bedrock20 smooth motion, a move spans a C-tick and the P-tick after it, each showing half.
+const splitMotion=()=>bedrock20&&movingDisplayMode==='smooth'&&playbackMode==='ticks'&&editorMode!=='edit';
+// Where the frame's animation ends when nothing is playing.
+const restProgress=()=>splitMotion()?1:.5;
+// How much of its move a block has made, `elapsed` of the way through this frame's animation.
+function movedFraction(elapsed){
+  if(!splitMotion())return motionDirection<0?1-elapsed:elapsed;
+  const start=tickIndex%2?.5:0;
+  return motionDirection<0?start+.5*(1-elapsed):start+.5*elapsed;
+}
 function updateMovingVisuals(now){
   if(!movingVisuals.length&&!movingMarks.length)return;
-  const progress=movingDisplayMode==='halfway'?.5:motionTargetProgress*Math.min(1,(now-motionStartedAt)/motionDuration);
-  const offsetFactor=motionDirection<0?progress:1-progress;
+  const elapsed=motionTargetProgress*Math.min(1,(now-motionStartedAt)/motionDuration);
+  const offsetFactor=movingDisplayMode==='halfway'?.5:1-movedFraction(elapsed);
   for(const {object,base,delta} of movingVisuals.concat(movingMarks))object.position.copy(base).addScaledVector(delta,offsetFactor);
 }
 function updatePistonHeads(now){
@@ -958,7 +977,7 @@ function updatePistonHeads(now){
   const elapsed=motionTargetProgress*Math.min(1,(now-motionStartedAt)/motionDuration);
   for(const {shaft,plate,state} of pistonHeadVisuals){
     // Real preserves the old half-extended head; Halfway makes that explicit.
-    const forwardProgress=motionDirection<0?1-elapsed:elapsed;
+    const forwardProgress=movedFraction(elapsed);
     const progress=movingDisplayMode==='smooth'?(state===1?forwardProgress:1-forwardProgress):.5;
     const plateCenter=.5+progress*.91,shaftStart=.13,shaftEnd=plateCenter-.09;
     shaft.position.x=(shaftStart+shaftEnd)/2;
@@ -973,7 +992,7 @@ function updateMovingFlash(now){
 }
 function render() {
   if(!trace)return;
-  graphs.at(tickIndex);
+  graphs.at(bedrock20?Math.floor(tickIndex/2):tickIndex);
   clearContent();
   const {cells,owners,arms,info,middle,minimumX}=stateAt(stepIndex);
   followSelected();
@@ -989,13 +1008,13 @@ function render() {
   const frameKey=`${playbackMode}:${tickIndex}:${stepIndex}`;
   if(frameKey!==motionFrameKey){
     motionFrameKey=frameKey;motionStartedAt=performance.now();
-    motionDuration=playing&&!manualStepRendering?Math.max(45,Math.min(400,90/playbackSpeed())):500;
-    motionTargetProgress=(manualStepRendering||!playing) ? .5 : 1;
+    motionDuration=playing&&!manualStepRendering?Math.max(450/tickRate(),Math.min(400,900/tickRate()/playbackSpeed())):500;
+    motionTargetProgress=(manualStepRendering||!playing) ? restProgress() : 1;
   }
   // Detailed steps are discrete snapshots. Recreating the scene must not
   // restart every unrelated block's motion on each chunk/piston action.
   if(detailed||manualStepRendering||!playing){
-    motionTargetProgress=.5;
+    motionTargetProgress=restProgress();
     motionStartedAt=performance.now()-motionDuration;
   }
   // Editing rebuilds the scene after every block change. Keep in-flight
@@ -1107,8 +1126,23 @@ function drawMarks(){
 }
 function updatePanels(info,minimumX) {
   const travelled=Math.abs(minimumX-travelOriginX);
-  $('step-counter').textContent=detailTrace&&playbackMode!=='ticks'?`tick ${detailBase+1} · ${stepIndex} of ${trace.steps.length}`:`tick ${tickIndex} · ${travelled} blocks`;
+  const counter=bedrock20?`${travelled} blocks`:`tick ${tickIndex} · ${travelled} blocks`;
+  $('step-counter').textContent=detailTrace&&playbackMode!=='ticks'?`${bedrock20?'GT':'tick'} ${detailBase+1} · ${stepIndex} of ${trace.steps.length}`:counter;
+  showGameTick(tickIndex);
   if(playbackMode!=='ticks')$('status').textContent=info?.title??'';
+}
+function showGameTick(tick){
+  $('gt-counter').textContent=`GT ${tick}`;$('gt-counter').hidden=!bedrock20;
+}
+function setBedrock20(on){
+  $('bedrock20').checked=on;
+  if(on===bedrock20)return;
+  bedrock20=on;seekTarget=null;
+  // Ticks mean something else now, so the run starts over.
+  if(sourceBytes&&editorMode!=='edit'){
+    const wasPlaying=playing;restartFromSource();
+    if(wasPlaying)startPlayback();
+  }else{clearPistonStats();showGameTick(tickIndex);}
 }
 function entry(tick) {return history.find(item=>item.tick===tick);}
 function showBoundary(tick,paint=true) {
@@ -1205,16 +1239,17 @@ function processSeek(){
   try{while(tickIndex<seekTarget&&performance.now()<deadline)advanceTick(1,false);}
   catch(error){seekTarget=null;showError(error);stopPlayback();return false;}
   if(tickIndex>=seekTarget){const target=seekTarget;seekTarget=null;playbackAccumulator=0;showBoundary(target);}
-  else $('step-counter').textContent=`tick ${tickIndex} of ${seekTarget}`;
+  else{$('step-counter').textContent=`tick ${tickIndex} of ${seekTarget}`;showGameTick(tickIndex);}
   return true;
 }
 function followPlayback(state){
   if(!trace||editorMode==='edit')return;
+  if(typeof state.bedrock20==='boolean')setBedrock20(state.bedrock20);
   if(state.direction!==direction)setPlaybackDirection(state.direction);
   if(Number($('game-speed').value)!==state.speed){$('game-speed').value=String(state.speed);updateSpeedLabel();}
   if(!state.playing&&playing)stopPlayback();
   // While both play, small drift is expected from latency; only correct real gaps.
-  const slack=state.playing?Math.max(3,Math.ceil(4*playbackSpeed())):0;
+  const slack=state.playing?Math.max(3,Math.ceil(.4*tickRate()*playbackSpeed())):0;
   const partial=detailTrace&&stepIndex>0&&stepIndex<detailTrace.steps.length;
   if(Math.abs((seekTarget??tickIndex)-state.tick)>slack||(!state.playing&&partial))seekTo(state.tick);
   if(state.playing&&!playing)startPlayback();
@@ -1229,7 +1264,8 @@ function startPlayback(){
 function stopPlayback() {
   playing=false;playbackAccumulator=0;$('play').textContent=playIcon();$('play').setAttribute('aria-label','Play');
   // A paused in-flight state is displayed at its midpoint, not at its destination.
-  motionTargetProgress=.5;motionStartedAt=performance.now()-motionDuration;
+  // In bedrock20 that is the end of this tick's half of the move.
+  motionTargetProgress=restProgress();motionStartedAt=performance.now()-motionDuration;
   updateMovingVisuals(performance.now());updatePistonHeads(performance.now());updateMovingFlash(performance.now());
 }
 const speedStops=[.1,.15,.2,.25,.3,.4,.5,.6,.7,.8,.9,1,1.1,1.25,1.5,1.75,2,2.5,3,4,5,6,8,10,15,20,30];
@@ -1890,6 +1926,7 @@ function togglePlayback(){
   startPlayback();
 }
 $('play').onclick=()=>{userPlayback();togglePlayback();};
+$('bedrock20').onchange=event=>{userPlayback();setBedrock20(event.target.checked);};
 $('show-floor').addEventListener('change',()=>{if(ground)ground.visible=$('show-floor').checked;});
 let drag=null;
 let editGesture=null,lastPointer=null;
@@ -2414,7 +2451,7 @@ function animate(now){
   const dt=Math.min((now-lastFrame)/1000,.1);lastFrame=now;
   if(processSeek()){/* Catching up to the host replaces normal playback this frame. */}
   else if(playing&&trace&&!$('bank-dialog').open&&!$('help-dialog').open){
-    playbackAccumulator+=dt*10*playbackSpeed();
+    playbackAccumulator+=dt*tickRate()*playbackSpeed();
     let count=Math.min(Math.floor(playbackAccumulator),100);
     if(count){
       playbackAccumulator-=count;
@@ -2472,7 +2509,7 @@ const multiplayerPort={
   hasFlyer:()=>!!sourceBytes,
   getFlyer:()=>({bytes:sourceBytes,title:sourceTitle,origin:[...sourceOrigin]}),
   getMode:()=>editorMode,
-  getPlayback:()=>({tick:tickIndex,playing,direction,speed:Number($('game-speed').value)}),
+  getPlayback:()=>({tick:tickIndex,playing,direction,speed:Number($('game-speed').value),bedrock20}),
   applyEdit:applyRemoteEdit,
   loadFlyer({bytes,title,origin},{first}){
     try{seekTarget=null;installFlyer(bytes,title,origin,!first);captureBaseline();}

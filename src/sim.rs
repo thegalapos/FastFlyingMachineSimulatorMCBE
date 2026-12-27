@@ -213,7 +213,9 @@ impl PrescribedSession {
             settled: &mut settled,
             schedule_seed: None,
         };
-        let natural = self.flyer.tick_inner(trace, tick, Some(&mut prescribed))?;
+        let natural = self
+            .flyer
+            .tick_inner(trace, tick, Some(&mut prescribed), false)?;
         Ok(PrescribedTickReport {
             natural,
             order,
@@ -345,12 +347,51 @@ impl Flyer {
 
     /// Execute one power stage followed by one shuffled piston stage.
     pub fn tick(&mut self) -> Result<TickReport, Error> {
-        self.tick_inner(None, 0, None)
+        self.tick_inner(None, 0, None, false)
     }
 
     /// Execute one tick while recording inspectable, in-memory viewer steps.
     pub fn tick_traced(&mut self, trace: &mut TickTrace, tick: usize) -> Result<TickReport, Error> {
-        self.tick_inner(Some(trace), tick, None)
+        self.tick_inner(Some(trace), tick, None, false)
+    }
+
+    /// Execute game tick `gt` (counted from 1) in bedrock20 timing, at 20 game
+    /// ticks per second. Odd P-ticks leave the state unchanged. Even C-tick
+    /// work matches one `tick`, except that observers light one C-tick after
+    /// detecting an update and stay lit for two game ticks.
+    pub fn tick_bedrock20(&mut self, gt: usize) -> Result<TickReport, Error> {
+        if gt % 2 == 1 {
+            return Ok(TickReport::default());
+        }
+        self.tick_inner(None, gt, None, true)
+    }
+
+    /// `tick_bedrock20` while recording viewer steps. P-ticks record none.
+    pub fn tick_bedrock20_traced(
+        &mut self,
+        trace: &mut TickTrace,
+        gt: usize,
+    ) -> Result<TickReport, Error> {
+        if gt % 2 == 1 {
+            return Ok(TickReport::default());
+        }
+        self.tick_inner(Some(trace), gt, None, true)
+    }
+
+    /// Start a tick: turn off held observers, then light pending ones. Legacy
+    /// ticks only need this for states saved during bedrock20 playback.
+    fn advance_observers(&mut self, bedrock20: bool) {
+        for (pos, mut block) in self.blocks() {
+            if !block.held() && !block.pending() {
+                continue;
+            }
+            let powered = block.pending() || (block.powered() && !block.held());
+            let held = block.pending() && bedrock20;
+            block = Block::observer(block.direction(), powered, block.moving())
+                .expect("valid direction")
+                .with_observer_timing(held, false);
+            self.set(pos, block);
+        }
     }
 
     fn tick_inner(
@@ -358,9 +399,11 @@ impl Flyer {
         mut trace: Option<&mut TickTrace>,
         tick: usize,
         mut prescribed: Option<&mut PrescribedTick<'_>>,
+        bedrock20: bool,
     ) -> Result<TickReport, Error> {
         let mut report = TickReport::default();
         let mut updates = HashSet::new();
+        self.advance_observers(bedrock20);
         let destroyed = self.tick_primed_tnt(&mut report, &mut updates)?;
         if let Some(state) = prescribed.as_deref_mut() {
             for movement in state.pending.iter_mut() {
@@ -633,7 +676,7 @@ impl Flyer {
                 state.schedule_seed = Some(schedule_seed);
             }
         }
-        if self.trigger_observers(&context.updates) {
+        if self.trigger_observers(&context.updates, bedrock20) {
             if let Some(view) = trace {
                 view.capture(
                     self,
@@ -654,7 +697,11 @@ impl Flyer {
     /// An observer's direction is its output side, so it watches the opposite
     /// cell. Turning on here is not itself an update; a watching observer sees
     /// the pulse when the next power stage turns it off, one tick later.
-    fn trigger_observers(&mut self, updates: &HashSet<Coord>) -> bool {
+    ///
+    /// In bedrock20 the detection happens on the following P-tick. No tick can
+    /// change the state in between, so it is recorded now as `pending`, and a
+    /// lit (`held`) observer can detect again.
+    fn trigger_observers(&mut self, updates: &HashSet<Coord>, bedrock20: bool) -> bool {
         let mut triggered = false;
         for &changed in updates {
             for (index, &direction) in DIRECTIONS.iter().enumerate() {
@@ -665,12 +712,15 @@ impl Flyer {
                 if block.kind() == Kind::Observer
                     && usize::from(block.direction()) == index
                     && !block.moving()
-                    && !block.powered()
+                    && !block.pending()
+                    && (!block.powered() || block.held())
                 {
-                    self.set(
-                        pos,
-                        Block::observer(block.direction(), true, false).unwrap(),
-                    );
+                    let next = if bedrock20 {
+                        block.with_observer_timing(block.held(), true)
+                    } else {
+                        Block::observer(block.direction(), true, false).unwrap()
+                    };
+                    self.set(pos, next);
                     triggered = true;
                 }
             }
@@ -973,10 +1023,13 @@ impl Flyer {
 
         for (pos, block) in snapshot {
             if block.kind() == Kind::Observer && block.powered() {
-                self.set(
-                    pos,
-                    Block::observer(block.direction(), false, block.moving()).unwrap(),
-                );
+                // A held observer stays lit but updates now, when it is read.
+                if !block.held() {
+                    self.set(
+                        pos,
+                        Block::observer(block.direction(), false, block.moving()).unwrap(),
+                    );
+                }
                 if !block.moving() {
                     updates.insert(pos);
                 }
@@ -1592,6 +1645,167 @@ mod tests {
         flyer.set(Coord::new(0, 0, 0), piston(0, sticky, false, 0, false));
         flyer.set(Coord::new(0, -1, 0), Block::rod(0, false).unwrap());
         flyer
+    }
+
+    fn six_block_flyer() -> Flyer {
+        let mut flyer = Flyer::new(0, 0, 2, 12).unwrap();
+        flyer.set(Coord::new(0, 0, 0), piston(0, false, false, 0, false));
+        flyer.set(Coord::new(1, 0, 1), piston(1, true, false, 0, false));
+        flyer.set(Coord::new(0, 0, 1), plain(Kind::Slime));
+        flyer.set(Coord::new(1, 0, 0), plain(Kind::Slime));
+        flyer.set(
+            Coord::new(0, 1, 1),
+            Block::observer(3, true, false).unwrap(),
+        );
+        flyer.set(
+            Coord::new(1, 1, 0),
+            Block::observer(3, false, false).unwrap(),
+        );
+        flyer
+    }
+
+    /// Bytes recorded before bedrock20 was added.
+    #[test]
+    fn legacy_timing_is_unchanged() {
+        let mut flyer = six_block_flyer();
+        for _ in 0..101 {
+            flyer.tick().unwrap();
+        }
+        let hex: String = flyer
+            .to_bytes()
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            "46464c59020000004bf462382f06e36b0c01000000070c0009000e0001001c0001001d000a001e00\
+             29050e0167001c016700000000"
+        );
+    }
+
+    fn lit(flyer: &Flyer, pos: Coord) -> bool {
+        flyer.get(pos).unwrap().powered()
+    }
+
+    #[test]
+    fn bedrock20_observer_lights_next_c_tick_for_two_gt() {
+        let mut flyer = Flyer::new(0, 0, 1, 12).unwrap();
+        let first = Coord::new(0, 0, 0);
+        let second = Coord::new(1, 0, 0);
+        flyer.set(first, Block::observer(0, true, false).unwrap());
+        flyer.set(second, Block::observer(0, false, false).unwrap());
+        let mut seen = Vec::new();
+        for gt in 1..=8 {
+            flyer.tick_bedrock20(gt).unwrap();
+            seen.push(lit(&flyer, second));
+        }
+        // Read at GT 2, detected on P-tick 3, lit at GT 4 and 5.
+        assert_eq!(seen, [false, false, false, true, true, false, false, false]);
+    }
+
+    #[test]
+    fn bedrock20_moved_observer_outputs_immediately() {
+        let mut flyer = Flyer::new(0, 0, 1, 12).unwrap();
+        flyer.set(Coord::new(0, 0, 0), piston(0, false, false, 0, false));
+        flyer.set(Coord::new(-1, 0, 0), plain(Kind::RedstoneBlock));
+        flyer.set(
+            Coord::new(1, 0, 0),
+            Block::observer(2, false, false).unwrap(),
+        );
+        let moved = Coord::new(2, 0, 0);
+        let mut states = Vec::new();
+        for gt in 1..=6 {
+            flyer.tick_bedrock20(gt).unwrap();
+            states.push((
+                flyer.get(Coord::new(0, 0, 0)).unwrap().state(),
+                flyer.get(moved).is_some_and(Block::powered),
+            ));
+        }
+        // Start at GT 2, move from GT 4, land lit at GT 6.
+        assert_eq!(
+            states,
+            [
+                (0, false),
+                (0, false),
+                (0, false),
+                (1, false),
+                (1, false),
+                (2, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn bedrock20_matches_legacy_every_two_game_ticks() {
+        let mut machines = vec![six_block_flyer()];
+        let mut redstone = Flyer::new(0, 0, 7, 12).unwrap();
+        redstone.set(Coord::new(0, 0, 0), Block::dispenser(0, false).unwrap());
+        redstone.set(
+            Coord::new(0, 1, 0),
+            Block::observer(3, true, false).unwrap(),
+        );
+        redstone.set(Coord::new(0, 2, 0), Block::hopper(3, false).unwrap());
+        redstone
+            .set_container_state(
+                Coord::new(0, 2, 0),
+                crate::ContainerState {
+                    tnt_count: 3,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        machines.push(redstone);
+        for mut legacy in machines {
+            let mut bedrock = Flyer::from_bytes(&legacy.to_bytes().unwrap()).unwrap();
+            for step in 1..=60 {
+                legacy.tick().unwrap();
+                bedrock.tick_bedrock20(2 * step - 1).unwrap();
+                bedrock.tick_bedrock20(2 * step).unwrap();
+                // Legacy normalization differs only in observer lighting.
+                let cells = |flyer: &Flyer| {
+                    flyer
+                        .blocks()
+                        .into_iter()
+                        .map(|(pos, block)| {
+                            let block = if block.held() || block.pending() {
+                                Block::observer(block.direction(), block.pending(), block.moving())
+                                    .unwrap()
+                            } else {
+                                block
+                            };
+                            (pos, block.cell())
+                        })
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(cells(&legacy), cells(&bedrock), "step {step}");
+                assert_eq!(legacy.rng_state, bedrock.rng_state);
+                assert_eq!(legacy.container_states(), bedrock.container_states());
+                assert_eq!(legacy.primed_tnt(), bedrock.primed_tnt());
+                // Round-trip as the viewer does between ticks.
+                bedrock = Flyer::from_bytes(&bedrock.to_bytes().unwrap()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn observer_timing_is_saved_as_version_6() {
+        let mut flyer = Flyer::new(0, 0, 1, 12).unwrap();
+        let pos = Coord::new(0, 0, 0);
+        flyer.set(
+            pos,
+            Block::observer(0, true, false)
+                .unwrap()
+                .with_observer_timing(true, true),
+        );
+        let bytes = flyer.to_bytes().unwrap();
+        assert_eq!(bytes[4], 6);
+        let mut loaded = Flyer::from_bytes(&bytes).unwrap();
+        assert_eq!(loaded.blocks(), flyer.blocks());
+        // Legacy timing consumes a pending detection as an ordinary pulse.
+        loaded.tick().unwrap();
+        assert!(!loaded.get(pos).unwrap().powered());
+        assert_eq!(loaded.to_bytes().unwrap()[4], 2);
     }
 
     #[test]

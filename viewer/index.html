@@ -17,6 +17,7 @@
     <output id="bank-pl" class="fact" title="The lowest push limit in the bank for a flyer that is at least as fast"></output>
     <div class="player"><button id="reset" aria-label="Reset to start" title="Reset to start">↺</button><button id="step-back" aria-label="Step back" title="Step back (J). Play then goes backward">‹</button><button id="play" aria-label="Play" title="Play / pause (K)">▶</button><button id="step" aria-label="Step forward" title="Step forward (L). Play then goes forward">›</button></div>
     <div id="step-counter"></div>
+    <output id="gt-counter" class="fact" title="Game ticks since the start: odd ticks are P-ticks, even ticks are C-ticks" hidden>GT 0</output>
     <div class="segmented mode-switch" role="group" aria-label="Edit or view" title="View or edit the flyer and its graph (X)"><button id="mode-view" class="active" aria-pressed="true">View</button><button id="mode-edit" aria-pressed="false">Edit</button></div>
     <div id="status" role="status" aria-live="polite">Loading…</div>
     <div class="segmented shows" role="group" aria-label="What to show"><button id="shows-flyer" type="button" aria-pressed="false">Flyer</button><button id="shows-both" type="button" class="active" aria-pressed="true">Both</button><button id="shows-graph" type="button" aria-pressed="false">Graph</button></div>
@@ -67,7 +68,7 @@
         <div id="blocks" class="blocks" role="group" aria-label="Blocks that a new flyer may be made of"></div>
       </section>
       <section id="container-settings" hidden><h2>Container contents</h2>
-        <p>For now, inventories contain TNT only. Hoppers transfer one TNT every 8 ticks.</p>
+        <p>For now, inventories contain TNT only. Hoppers transfer one TNT every 8 redstone ticks (16 game ticks).</p>
         <div id="container-list"></div>
       </section>
       <section><h2>Make lighter<output id="suggest-state"></output></h2>
@@ -92,6 +93,7 @@
       <section class="navigation-panel"><h2>Playing</h2>
         <label class="range"><span>Speed</span><input id="game-speed" type="range" min="0" max="100" step="1" value="50" autocomplete="off" aria-valuetext="1×"><output id="speed-label" for="game-speed">1×</output></label>
         <div class="segmented" role="group" aria-label="Size of a step"><button id="mode-ticks" class="active" aria-pressed="true" title="A step is a whole tick">Ticks</button><button id="mode-detailed" aria-pressed="false" title="A step is one piston that does something">Single pistons</button></div>
+        <div class="pairs"><label title="20 game ticks per second: observers and pistons follow Bedrock's P-ticks and C-ticks. Off: the simpler 10 ticks per second, which the bank and graph use. Changing it restarts the flyer"><input id="bedrock20" type="checkbox" checked autocomplete="off">Bedrock 20 GT</label></div>
       </section>
       <section id="multiplayer-panel" hidden><h2>Together<output id="mp-count"></output></h2><label class="follow-host-toggle" title="Match the host's tick, direction and game speed" hidden><input id="follow-host" type="checkbox" checked>Follow host</label><p id="mp-status" class="mp-status"></p><div id="mp-invite-row" class="mp-invite-row"><input id="mp-invite" type="text" readonly aria-label="Invite link"><button id="mp-copy" type="button">Copy</button></div><ul id="mp-players" class="mp-players" aria-label="Players"></ul></section>
     </aside>

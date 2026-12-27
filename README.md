@@ -122,6 +122,8 @@ browser and the bank is bundled into the published site.
 Open `http://127.0.0.1:8765/` to browse, simulate, edit, and export flyers.
 The viewer computes ticks on demand, keeps a bounded rewind history, and offers
 optional per-action inspection. **?** in the bar explains the controls.
+It runs [bedrock20 timing](SIMULATION.md#bedrock20-timing) by default, with a
+game-tick counter in the bar.
 Simulation runs locally in the browser; the viewer does not write trajectory
 files or change the `.flyer` format. The optional server binds only to
 `127.0.0.1`.

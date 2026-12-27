@@ -141,7 +141,7 @@ export class HostSession extends Session{
   publish(now,cameraPosition){
     if(this.ended)return;
     const state=this.port.getPlayback(),last=this.playback;
-    const controlsChanged=!last||state.playing!==last.playing||state.direction!==last.direction||state.speed!==last.speed;
+    const controlsChanged=!last||state.playing!==last.playing||state.direction!==last.direction||state.speed!==last.speed||state.bedrock20!==last.bedrock20;
     const tickChanged=!last||state.tick!==last.tick;
     // While playing, guests run their own clocks; the tick is only a correction.
     if(controlsChanged||(tickChanged&&(!state.playing||now-this.playbackSentAt>=TICK_HEARTBEAT_MS))){

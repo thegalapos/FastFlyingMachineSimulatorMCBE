@@ -138,6 +138,37 @@ A piston that stays powered stays extended. Retraction has no delay. A failed
 attempt drops the pending start and makes the piston angry; an angry piston
 retries without a new delay.
 
+## Bedrock20 timing
+
+`Flyer::tick_bedrock20(gt)` simulates at 20 game ticks (GT) per second, with
+`gt` counted from 1. Odd GT are P-ticks and even GT are C-ticks. The viewer uses
+this by default (**Display → Bedrock 20 GT** turns it off). `tick()`, fastsim,
+the graph and the bank keep the timing above, where one step is 2 GT.
+
+- A C-tick does the work of one `tick()`: primed TNT, containers, the power
+  stage and the piston stage, with the same random draws. Pistons therefore act
+  only on C-ticks, with a 2 GT start delay and 2 GT movement.
+- Observers detect updates on a P-tick and output on the next C-tick for 2 GT.
+  Updates made on a C-tick are seen by the following P-tick. Nothing else
+  changes on a P-tick, so the engine records the detection (`pending`) at the
+  end of the C-tick and a P-tick leaves the state untouched.
+- A lit observer is read by that C-tick's power stage and stays visibly lit
+  (`held`) until the next C-tick. It can detect again meanwhile. Its update
+  reaches watching observers when it turns on.
+- A moved observer still outputs immediately: it lands lit.
+- TNT fuses, hopper cooldowns and dispensers count the same real time as before
+  (for example, a fuse is 80 GT). They advance on C-ticks only, so TNT still
+  moves two game ticks at a time.
+
+After `2n` GT the blocks, containers, TNT and RNG state equal those after `n`
+`tick()` calls; only the observer lighting differs. A legacy tick also accepts a
+state saved during bedrock20 playback: held observers turn off and pending ones
+light.
+
+These are modelling assumptions, not measurements against the game. In
+particular, as in legacy timing, an observer turning off is not a separate
+update.
+
 ## Piston stage and chunks
 
 All nonmoving, unpowered pistons have `angry` cleared before any piston update.

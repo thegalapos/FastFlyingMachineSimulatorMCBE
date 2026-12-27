@@ -1,19 +1,21 @@
-# FastFlyer file format, versions 2 to 5
+# FastFlyer file format, versions 2 to 6
 
 Files use the `.flyer` extension. All multibyte integers are little endian.
 Unsigned variable integers use seven payload bits per byte, with the high bit
 indicating another byte. Decoders reject overlong encodings and trailing data.
-Readers accept versions 1 to 5. Writers emit version 5 only when some piston
+Readers accept versions 1 to 6. Writers emit version 6 only when some observer
+is held or pending (see [bedrock20 timing](SIMULATION.md#bedrock20-timing)),
+otherwise version 5 only when some piston
 has a pending start, otherwise version 4 only when some primed TNT
 moves upward or horizontally or has a horizontal offset other than 0.5,
 otherwise version 3 only when some has a nonzero height offset or vertical
-velocity, and version 2 otherwise. Version 5 has the version 4 layout.
+velocity, and version 2 otherwise. Versions 5 and 6 have the version 4 layout.
 Older readers cannot read files of a newer version.
 
 | Field | Encoding |
 | --- | --- |
 | Magic | four ASCII bytes `FFLY` |
-| Version | `u16`, currently 2 to 5 |
+| Version | `u16`, currently 2 to 6 |
 | X phase | `u8`, 0–15 |
 | Z phase | `u8`, 0–15 |
 | RNG state | `u64` |
@@ -68,8 +70,8 @@ Cell bits:
 | 4 | Moving, valid for every non-air kind |
 | 5–7 | Direction, for observer, rod, piston, hopper, dispenser |
 | 8 | Observer powered / piston sticky |
-| 9 | Piston angry |
-| 10–11 | Piston state, 0–3 |
+| 9 | Piston angry / observer held: powered and already read (version 6 only) |
+| 10–11 | Piston state, 0–3 / bit 10: observer pending (version 6 only) |
 | 12 | Piston start pending (version 5 only) |
 | 13–15 | Reserved, zero |
 

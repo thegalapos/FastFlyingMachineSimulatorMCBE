@@ -71,6 +71,24 @@ fn container_flyers_fall_back_to_reference_and_preserve_inventory() {
     same_state(&reference, &fast.to_flyer()).unwrap();
 }
 
+/// Saved bedrock20 observer timing uses legacy timing through the reference.
+#[test]
+fn observer_timing_flyers_fall_back_to_reference() {
+    let mut original = Flyer::with_defaults();
+    let lit = fastflyer::Block::observer(0, true, false)
+        .unwrap()
+        .with_observer_timing(true, true);
+    original.set(Coord::new(0, 0, 0), lit);
+    original.set(
+        Coord::new(1, 0, 0),
+        fastflyer::Block::observer(0, false, false).unwrap(),
+    );
+    let fast = FastFlyer::from_flyer(&original);
+    assert!(fast.window_size().is_none());
+    same_state(&original, &fast.to_flyer()).unwrap();
+    check_flyer(&original, 8).unwrap();
+}
+
 #[test]
 fn explosions_match_reference() {
     let mut flyer = Flyer::with_defaults();

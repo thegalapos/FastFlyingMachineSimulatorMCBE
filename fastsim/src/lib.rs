@@ -546,9 +546,12 @@ fn window(lo: Coord, hi: Coord, margins: [i64; 6]) -> Option<(Coord, Coord)> {
 impl Fast {
     fn from_flyer(flyer: &Flyer) -> Option<Self> {
         let blocks = flyer.blocks();
+        // Saved bedrock20 observer timing goes through the reference.
         if !flyer.primed_tnt().is_empty()
             || blocks.iter().any(|(_, block)| {
-                matches!(block.kind(), Kind::Hopper | Kind::Chest | Kind::Dispenser)
+                block.held()
+                    || block.pending()
+                    || matches!(block.kind(), Kind::Hopper | Kind::Chest | Kind::Dispenser)
             })
         {
             return None;
