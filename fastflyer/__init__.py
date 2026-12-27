@@ -21,6 +21,8 @@ _MOTION_VERSION = 3
 _DRIFT_VERSION = 4
 # Written only when some piston has a pending start. Laid out as version 4.
 _START_VERSION = 5
+# Written only when some observer has bedrock20 timing. Laid out as version 4.
+_OBSERVER_VERSION = 6
 U64_MAX = (1 << 64) - 1
 I64_MAX = (1 << 63) - 1
 
@@ -85,6 +87,9 @@ def _has_motion(entities: Iterable[PrimedTnt]) -> bool:
 
 
 def _version(entities: Iterable[PrimedTnt], blocks: Iterable[Block]) -> int:
+    blocks = list(blocks)
+    if any(block.held or block.pending for block in blocks):
+        return _OBSERVER_VERSION
     if any(block.starting for block in blocks):
         return _START_VERSION
     if _has_drift(entities):
@@ -102,13 +107,21 @@ class Block:
     angry: bool = False
     state: int = 0
     starting: bool = False
+    # Observer bedrock20 timing: lit until the next C-tick; detected, not yet lit.
+    held: bool = False
+    pending: bool = False
 
     def __post_init__(self) -> None:
         kind = Kind(self.kind)
         object.__setattr__(self, "kind", kind)
         if any(type(value) is not bool for value in
-               (self.moving, self.powered, self.sticky, self.angry, self.starting)):
-            raise ValueError("moving, powered, sticky, angry, and starting must be booleans")
+               (self.moving, self.powered, self.sticky, self.angry, self.starting,
+                self.held, self.pending)):
+            raise ValueError("block flags must be booleans")
+        if kind != Kind.OBSERVER and (self.held or self.pending):
+            raise ValueError("only observers have held or pending state")
+        if self.held and not self.powered:
+            raise ValueError("a held observer must be powered")
         if type(self.direction) is not int or type(self.state) is not int:
             raise ValueError("direction and state must be integers")
         if kind == Kind.AIR:
@@ -126,8 +139,10 @@ class Block:
             raise ValueError("only pistons have sticky, angry, state, or starting fields")
 
     @classmethod
-    def observer(cls, direction: int, powered: bool = False, moving: bool = False) -> Block:
-        return cls(Kind.OBSERVER, moving=moving, direction=direction, powered=powered)
+    def observer(cls, direction: int, powered: bool = False, moving: bool = False,
+                 held: bool = False, pending: bool = False) -> Block:
+        return cls(Kind.OBSERVER, moving=moving, direction=direction, powered=powered,
+                   held=held, pending=pending)
 
     @classmethod
     def rod(cls, direction: int, moving: bool = False) -> Block:
@@ -152,6 +167,8 @@ class Block:
         cell |= self.direction << 5
         if self.kind == Kind.OBSERVER:
             cell |= int(self.powered) << 8
+            cell |= int(self.held) << 9
+            cell |= int(self.pending) << 10
         if self.kind == Kind.PISTON:
             cell |= int(self.sticky) << 8
             cell |= int(self.angry) << 9
@@ -177,9 +194,9 @@ class Block:
         state = (cell >> 10) & 3
         try:
             if kind == Kind.OBSERVER:
-                if angry or state:
+                if state > 1:
                     raise FormatError("observer has unsupported state bits")
-                return cls.observer(direction, bit8, moving)
+                return cls.observer(direction, bit8, moving, angry, bool(state))
             if kind == Kind.ROD:
                 if bit8 or angry or state:
                     raise FormatError("rod has unsupported state bits")
@@ -664,7 +681,8 @@ class Flyer:
         if reader.take(4) != MAGIC:
             raise FormatError("invalid magic")
         version, phase_x, phase_z, rng_state = struct.unpack("<HBBQ", reader.take(12))
-        if version not in (1, VERSION, _MOTION_VERSION, _DRIFT_VERSION, _START_VERSION):
+        if version not in (1, VERSION, _MOTION_VERSION, _DRIFT_VERSION, _START_VERSION,
+                           _OBSERVER_VERSION):
             raise FormatError(f"unsupported version {version}")
         try:
             flyer = cls(phase_x, phase_z, rng_state, reader.varint())
@@ -694,6 +712,8 @@ class Flyer:
                     raise FormatError("version 1 contains an unknown block kind")
                 if version < _START_VERSION and block.starting:
                     raise FormatError("pending piston starts need version 5")
+                if version < _OBSERVER_VERSION and (block.held or block.pending):
+                    raise FormatError("observer timing bits need version 6")
                 flyer._cells[pos] = block
         list_count = reader.varint()
         previous_owner = None
@@ -786,7 +806,8 @@ class Flyer:
                 {"position": pos, "kind": block.kind.name.lower(),
                  "moving": block.moving, "direction": block.direction,
                  "powered": block.powered, "sticky": block.sticky,
-                 "angry": block.angry, "state": block.state, "starting": block.starting}
+                 "angry": block.angry, "state": block.state, "starting": block.starting,
+                 "held": block.held, "pending": block.pending}
                 for pos, block in sorted(self._cells.items())
             ],
             "piston_lists": [

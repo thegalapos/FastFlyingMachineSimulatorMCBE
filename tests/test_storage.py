@@ -192,6 +192,16 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(loaded.get((15, 0, 0)).kind, Kind.PISTON)
         self.assertEqual(int.from_bytes(loaded.to_bytes()[4:6], "little"), 2)
 
+    def test_observer_timing_round_trips_as_version_six(self):
+        flyer = Flyer()
+        lit = Block.observer(0, True, held=True, pending=True)
+        flyer.set((0, 0, 0), lit)
+        raw = flyer.to_bytes()
+        self.assertEqual(int.from_bytes(raw[4:6], "little"), 6)
+        self.assertEqual(Flyer.from_bytes(raw).get((0, 0, 0)), lit)
+        with self.assertRaises(FormatError):
+            Flyer.from_bytes(raw[:4] + (5).to_bytes(2, "little") + raw[6:])
+
     def test_rotation_updates_direction_and_piston_references(self):
         flyer = Flyer()
         flyer.set((1, 0, 0), Block.piston(0, moving=True))

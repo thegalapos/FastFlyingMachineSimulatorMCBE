@@ -37,17 +37,18 @@ fn run(
     tick: usize,
     simulate: bool,
     detailed: bool,
+    bedrock20: bool,
 ) -> Result<(Vec<u8>, Vec<u8>, [i64; 3]), String> {
     let mut flyer = Flyer::from_bytes(input).map_err(|error| error.to_string())?;
     let mut trace = (!simulate || detailed).then(|| TickTrace::new(&flyer));
     if simulate {
-        if detailed {
-            flyer
-                .tick_traced(trace.as_mut().expect("detailed trace exists"), tick)
-                .map_err(|error| error.to_string())?;
-        } else {
-            flyer.tick().map_err(|error| error.to_string())?;
+        match (trace.as_mut(), bedrock20) {
+            (Some(trace), true) => flyer.tick_bedrock20_traced(trace, tick),
+            (Some(trace), false) => flyer.tick_traced(trace, tick),
+            (None, true) => flyer.tick_bedrock20(tick),
+            (None, false) => flyer.tick(),
         }
+        .map_err(|error| error.to_string())?;
     }
     let (x, y, z) = flyer.normalization_shift();
     let convert =
@@ -65,6 +66,8 @@ fn run(
 
 /// `simulate=0` inspects a saved flyer. `simulate=1` advances one tick.
 /// Detailed traces contain only this one tick and are never retained by Rust.
+/// `bedrock20=1` treats `tick` as a game tick in bedrock20 timing; callers that
+/// omit it get legacy timing.
 #[no_mangle]
 pub unsafe extern "C" fn ff_run(
     pointer: *const u8,
@@ -72,12 +75,13 @@ pub unsafe extern "C" fn ff_run(
     tick: usize,
     simulate: u32,
     detailed: u32,
+    bedrock20: u32,
 ) -> u32 {
     if pointer.is_null() || length == 0 {
         return 0;
     }
     let input = std::slice::from_raw_parts(pointer, length);
-    let result = run(input, tick, simulate != 0, detailed != 0);
+    let result = run(input, tick, simulate != 0, detailed != 0, bedrock20 != 0);
     OUTPUT.with(|slot| {
         let mut output = slot.borrow_mut();
         match result {
