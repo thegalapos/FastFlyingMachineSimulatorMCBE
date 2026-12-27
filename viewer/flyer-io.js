@@ -37,7 +37,7 @@ export function parseFlyer(raw){
   const position=()=>[varint(),varint(),varint()];
   if(String.fromCharCode(u8(),u8(),u8(),u8())!=='FFLY')throw Error('Not a .flyer file');
   const version=u16();
-  if(version<1||version>4)throw Error('Unsupported .flyer version');
+  if(version<1||version>5)throw Error('Unsupported .flyer version');
   const phaseX=u8(),phaseZ=u8();
   need(8);const rngState=view.getBigUint64(offset,true);offset+=8;
   const pushLimit=varint();
@@ -75,7 +75,7 @@ export function parseFlyer(raw){
     const entityCount=varint();let previousEntity=null;
     for(let i=0;i<entityCount;i++){
       const entity={position:position(),fuse:u8(),yOffset:version>=3?f64():0,vy:version>=3?f64():0,
-        xOffset:version===4?f64():.5,zOffset:version===4?f64():.5,vx:version===4?f64():0,vz:version===4?f64():0};
+        xOffset:version>=4?f64():.5,zOffset:version>=4?f64():.5,vx:version>=4?f64():0,vz:version>=4?f64():0};
       if(entity.fuse<1||entity.fuse>80||!validMotion(entity)||(version===3&&entity.vy>0)||
          (previousEntity&&compareEntities(previousEntity,entity)>0))
         throw Error('Invalid primed TNT entity');
@@ -120,7 +120,9 @@ export function serializeFlyer(flyer){
     for(let i=0;i<8;i++)u8(data.getUint8(i));
   };
   const drift=(flyer.primedTnt||[]).some(entity=>drifts({xOffset:.5,zOffset:.5,...entity}));
-  const version=drift?4:(flyer.primedTnt||[]).some(entity=>entity.yOffset||entity.vy)?3:2;
+  // Cell bit 12 is a pending piston start.
+  const starting=[...flyer.cells.values()].some(cell=>cell&4096);
+  const version=starting?5:drift?4:(flyer.primedTnt||[]).some(entity=>entity.yOffset||entity.vy)?3:2;
   [...'FFLY'].forEach(char=>u8(char.charCodeAt(0)));
   u16(version);u8(flyer.phaseX);u8(flyer.phaseZ);
   for(let i=0;i<8;i++)u8(Number((flyer.rngState>>(8n*BigInt(i)))&255n));
@@ -162,7 +164,7 @@ export function serializeFlyer(flyer){
     if(!validMotion(entity))throw Error('Invalid primed TNT offset or velocity');
     position(entity.position);u8(entity.fuse);
     if(version>=3){f64(entity.yOffset);f64(entity.vy);}
-    if(version===4){f64(entity.xOffset);f64(entity.zOffset);f64(entity.vx);f64(entity.vz);}
+    if(version>=4){f64(entity.xOffset);f64(entity.zOffset);f64(entity.vx);f64(entity.vz);}
   }
   return {bytes:new Uint8Array(bytes),shift};
 }

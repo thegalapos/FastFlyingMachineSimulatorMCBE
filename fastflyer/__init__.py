@@ -19,6 +19,8 @@ VERSION = 2
 _MOTION_VERSION = 3
 # Written only when primed TNT moves upward or horizontally, or is off centre.
 _DRIFT_VERSION = 4
+# Written only when some piston has a pending start. Laid out as version 4.
+_START_VERSION = 5
 U64_MAX = (1 << 64) - 1
 I64_MAX = (1 << 63) - 1
 
@@ -82,7 +84,9 @@ def _has_motion(entities: Iterable[PrimedTnt]) -> bool:
     return any(entity.y_offset or entity.vy for entity in entities)
 
 
-def _version(entities: Iterable[PrimedTnt]) -> int:
+def _version(entities: Iterable[PrimedTnt], blocks: Iterable[Block]) -> int:
+    if any(block.starting for block in blocks):
+        return _START_VERSION
     if _has_drift(entities):
         return _DRIFT_VERSION
     return _MOTION_VERSION if _has_motion(entities) else VERSION
@@ -97,13 +101,14 @@ class Block:
     sticky: bool = False
     angry: bool = False
     state: int = 0
+    starting: bool = False
 
     def __post_init__(self) -> None:
         kind = Kind(self.kind)
         object.__setattr__(self, "kind", kind)
         if any(type(value) is not bool for value in
-               (self.moving, self.powered, self.sticky, self.angry)):
-            raise ValueError("moving, powered, sticky, and angry must be booleans")
+               (self.moving, self.powered, self.sticky, self.angry, self.starting)):
+            raise ValueError("moving, powered, sticky, angry, and starting must be booleans")
         if type(self.direction) is not int or type(self.state) is not int:
             raise ValueError("direction and state must be integers")
         if kind == Kind.AIR:
@@ -117,8 +122,8 @@ class Block:
             raise ValueError("this block has no direction")
         if kind != Kind.OBSERVER and self.powered:
             raise ValueError("only observers have powered state")
-        if kind != Kind.PISTON and (self.sticky or self.angry or self.state):
-            raise ValueError("only pistons have sticky, angry, or state fields")
+        if kind != Kind.PISTON and (self.sticky or self.angry or self.state or self.starting):
+            raise ValueError("only pistons have sticky, angry, state, or starting fields")
 
     @classmethod
     def observer(cls, direction: int, powered: bool = False, moving: bool = False) -> Block:
@@ -130,9 +135,9 @@ class Block:
 
     @classmethod
     def piston(cls, direction: int, sticky: bool = False, angry: bool = False,
-               state: int = 0, moving: bool = False) -> Block:
+               state: int = 0, moving: bool = False, starting: bool = False) -> Block:
         return cls(Kind.PISTON, moving=moving, direction=direction,
-                   sticky=sticky, angry=angry, state=state)
+                   sticky=sticky, angry=angry, state=state, starting=starting)
 
     @classmethod
     def hopper(cls, direction: int, moving: bool = False) -> Block:
@@ -151,6 +156,7 @@ class Block:
             cell |= int(self.sticky) << 8
             cell |= int(self.angry) << 9
             cell |= self.state << 10
+            cell |= int(self.starting) << 12
         return cell
 
     @classmethod
@@ -159,8 +165,11 @@ class Block:
             kind = Kind(cell & 15)
         except ValueError as exc:
             raise FormatError(f"unknown block kind: {cell & 15}") from exc
-        if kind == Kind.AIR or cell & 0xF000:
+        if kind == Kind.AIR or cell & 0xE000:
             raise FormatError("air record or nonzero reserved cell bits")
+        starting = bool(cell & 4096)
+        if starting and kind != Kind.PISTON:
+            raise FormatError("only pistons can have a pending start")
         moving = bool(cell & 16)
         direction = (cell >> 5) & 7
         bit8 = bool(cell & 256)
@@ -176,7 +185,7 @@ class Block:
                     raise FormatError("rod has unsupported state bits")
                 return cls.rod(direction, moving)
             if kind == Kind.PISTON:
-                return cls.piston(direction, bit8, angry, state, moving)
+                return cls.piston(direction, bit8, angry, state, moving, starting)
             if kind in (Kind.HOPPER, Kind.DISPENSER):
                 if bit8 or angry or state:
                     raise FormatError("container has unsupported state bits")
@@ -610,7 +619,7 @@ class Flyer:
             key = (x // 16, z // 16, y // 16)
             index = ((y & 15) << 8) | ((z & 15) << 4) | (x & 15)
             sections.setdefault(key, []).append((index, block.encode()))
-        version = _version(entities)
+        version = _version(entities, cells.values())
         data = bytearray(MAGIC)
         data.extend(struct.pack("<HBBQ", version, self.phase_x, self.phase_z, self.rng_state))
         data.extend(_varint(self.push_limit))
@@ -645,7 +654,7 @@ class Flyer:
             data.append(fuse)
             if version >= _MOTION_VERSION:
                 data.extend(struct.pack("<dd", y_offset, vy))
-            if version == _DRIFT_VERSION:
+            if version >= _DRIFT_VERSION:
                 data.extend(struct.pack("<dddd", *drift))
         return bytes(data)
 
@@ -655,7 +664,7 @@ class Flyer:
         if reader.take(4) != MAGIC:
             raise FormatError("invalid magic")
         version, phase_x, phase_z, rng_state = struct.unpack("<HBBQ", reader.take(12))
-        if version not in (1, VERSION, _MOTION_VERSION, _DRIFT_VERSION):
+        if version not in (1, VERSION, _MOTION_VERSION, _DRIFT_VERSION, _START_VERSION):
             raise FormatError(f"unsupported version {version}")
         try:
             flyer = cls(phase_x, phase_z, rng_state, reader.varint())
@@ -683,6 +692,8 @@ class Flyer:
                 block = Block.decode(cell)
                 if version == 1 and block.kind > Kind.PISTON_ARM:
                     raise FormatError("version 1 contains an unknown block kind")
+                if version < _START_VERSION and block.starting:
+                    raise FormatError("pending piston starts need version 5")
                 flyer._cells[pos] = block
         list_count = reader.varint()
         previous_owner = None
@@ -733,7 +744,7 @@ class Flyer:
                 drift = (0.5, 0.5, 0.0, 0.0)
                 if version >= _MOTION_VERSION:
                     y_offset, vy = struct.unpack("<dd", reader.take(16))
-                if version == _DRIFT_VERSION:
+                if version >= _DRIFT_VERSION:
                     drift = struct.unpack("<dddd", reader.take(32))
                 entity = PrimedTnt(pos, fuse, y_offset, vy, *drift)
                 if previous_entity is not None and entity < previous_entity:
@@ -766,7 +777,7 @@ class Flyer:
     def to_json(self, indent: int | None = 2) -> str:
         """Human-readable view of the current editor coordinates and state."""
         data = {
-            "format_version": _version(self._primed_tnt),
+            "format_version": _version(self._primed_tnt, self._cells.values()),
             "phase_x": self.phase_x,
             "phase_z": self.phase_z,
             "rng_state": self.rng_state,
@@ -775,7 +786,7 @@ class Flyer:
                 {"position": pos, "kind": block.kind.name.lower(),
                  "moving": block.moving, "direction": block.direction,
                  "powered": block.powered, "sticky": block.sticky,
-                 "angry": block.angry, "state": block.state}
+                 "angry": block.angry, "state": block.state, "starting": block.starting}
                 for pos, block in sorted(self._cells.items())
             ],
             "piston_lists": [
