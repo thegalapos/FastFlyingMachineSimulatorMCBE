@@ -382,7 +382,8 @@ impl Flyer {
                         false,
                         block.state(),
                         false,
-                    )?,
+                    )?
+                    .with_starting(block.starting()),
                 );
             }
         }
@@ -535,7 +536,8 @@ impl Flyer {
                 let mut action = "idle";
                 let mut movement = None;
                 match block.state() {
-                    0 if context.powered.contains(&pos) || block.angry() => {
+                    // A failed (angry) piston retries without a new delay.
+                    0 if block.starting() || block.angry() => {
                         action = "extend";
                         if trace.is_some() {
                             movement = Some(self.describe_extension(pos, block));
@@ -551,6 +553,10 @@ impl Flyer {
                                 Block::piston(block.direction(), block.sticky(), true, 0, false)?,
                             );
                         }
+                    }
+                    0 if context.powered.contains(&pos) => {
+                        action = "start delay";
+                        self.set(pos, block.with_starting(true));
                     }
                     1 => {
                         action = "finish extension";
@@ -1573,6 +1579,10 @@ mod tests {
         Block::piston(direction, sticky, angry, state, moving).unwrap()
     }
 
+    fn pending_piston(direction: u8) -> Block {
+        piston(direction, false, false, 0, false).with_starting(true)
+    }
+
     fn plain(kind: Kind) -> Block {
         Block::plain(kind, false).unwrap()
     }
@@ -1585,9 +1595,51 @@ mod tests {
     }
 
     #[test]
+    fn one_tick_pulse_timeline() {
+        const PISTON: Coord = Coord { x: 0, y: 0, z: 0 };
+        let mut flyer = Flyer::with_defaults();
+        flyer.set(PISTON, piston(0, false, false, 0, false));
+        flyer.set(
+            Coord::new(-1, 0, 0),
+            Block::observer(0, true, false).unwrap(),
+        );
+        // (state, pending start, immovable): delay, extending, extended,
+        // retracting, retracted.
+        for expected in [
+            (0, true, false),
+            (1, false, true),
+            (2, false, true),
+            (3, false, true),
+            (0, false, false),
+        ] {
+            flyer.tick().unwrap();
+            let block = flyer.get(PISTON).unwrap();
+            let actual = (
+                block.state(),
+                block.starting(),
+                immovable(PISTON, block, None),
+            );
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn piston_that_stays_powered_stays_extended() {
+        let mut flyer = powered_piston(true);
+        let states: Vec<u8> = (0..6)
+            .map(|_| {
+                flyer.tick().unwrap();
+                flyer.get(Coord::new(0, 0, 0)).unwrap().state()
+            })
+            .collect();
+        assert_eq!(states, [0, 1, 2, 2, 2, 2]);
+    }
+
+    #[test]
     fn extend_finish_retract_finish() {
         let mut flyer = powered_piston(true);
         flyer.set(Coord::new(1, 0, 0), plain(Kind::Slime));
+        flyer.tick().unwrap(); // start delay
         let first = flyer.tick().unwrap();
         assert_eq!(first.extensions_started, 1);
         assert_eq!(flyer.get(Coord::new(0, 0, 0)).unwrap().state(), 1);
@@ -1630,6 +1682,7 @@ mod tests {
         flyer.set(Coord::new(1, 0, 1), plain(Kind::Honey));
         flyer.set(Coord::new(1, 0, -1), plain(Kind::GlazedTerracotta));
         flyer.set(Coord::new(1, -1, 0), plain(Kind::PistonArm));
+        flyer.tick().unwrap(); // start delay
         flyer.tick().unwrap();
         assert_eq!(flyer.get(Coord::new(2, 0, 0)).unwrap().kind(), Kind::Slime);
         assert_eq!(
@@ -1653,6 +1706,7 @@ mod tests {
         let mut flyer = powered_piston(false);
         flyer.set(Coord::new(1, 0, 0), plain(Kind::Slime));
         flyer.set(Coord::new(2, 0, 0), plain(Kind::PistonArm));
+        flyer.tick().unwrap(); // start delay
         let report = flyer.tick().unwrap();
         assert_eq!(report.extension_failures, 1);
         assert_eq!(flyer.get(Coord::new(1, 0, 0)).unwrap().kind(), Kind::Slime);
@@ -1668,6 +1722,7 @@ mod tests {
         flyer.set(Coord::new(0, -1, 0), Block::rod(0, false).unwrap());
         flyer.set(Coord::new(1, 0, 0), plain(Kind::SmoothStone));
         flyer.set(Coord::new(2, 0, 0), plain(Kind::Glass));
+        flyer.tick().unwrap(); // start delay
         assert_eq!(flyer.tick().unwrap().extension_failures, 1);
         assert_eq!(
             flyer.get(Coord::new(1, 0, 0)).unwrap().kind(),
@@ -1681,6 +1736,7 @@ mod tests {
         let mut flyer = powered_piston(false);
         flyer.set(Coord::new(1, 0, 0), plain(Kind::SmoothStone));
         flyer.set(Coord::new(1, 0, 1), plain(Kind::Slime));
+        flyer.tick().unwrap(); // start delay
         flyer.tick().unwrap();
         assert_eq!(
             flyer.get(Coord::new(2, 0, 0)).unwrap().kind(),
@@ -1696,7 +1752,7 @@ mod tests {
         flyer.set(Coord::new(0, 0, 0), piston(0, false, false, 0, false));
         flyer.set(Coord::new(1, 0, 0), plain(Kind::RedstoneBlock));
         flyer.tick().unwrap();
-        assert_eq!(flyer.get(Coord::new(0, 0, 0)).unwrap().state(), 0);
+        assert!(!flyer.get(Coord::new(0, 0, 0)).unwrap().starting());
 
         flyer.set(Coord::new(0, 1, 0), plain(Kind::SmoothStone));
         flyer.set(
@@ -1704,8 +1760,9 @@ mod tests {
             Block::observer(3, true, false).unwrap(),
         );
         flyer.tick().unwrap();
-        assert_eq!(flyer.get(Coord::new(0, 0, 0)).unwrap().state(), 1);
         assert!(!flyer.get(Coord::new(0, 2, 0)).unwrap().powered());
+        flyer.tick().unwrap();
+        assert_eq!(flyer.get(Coord::new(0, 0, 0)).unwrap().state(), 1);
 
         let mut moving_source = Flyer::with_defaults();
         moving_source.set(Coord::new(0, 0, 0), piston(0, false, false, 0, false));
@@ -1714,13 +1771,14 @@ mod tests {
             Block::plain(Kind::RedstoneBlock, true).unwrap(),
         );
         moving_source.tick().unwrap();
-        assert_eq!(moving_source.get(Coord::new(0, 0, 0)).unwrap().state(), 0);
+        assert!(!moving_source.get(Coord::new(0, 0, 0)).unwrap().starting());
     }
 
     #[test]
     fn glazed_can_be_pushed_but_not_pulled() {
         let mut flyer = powered_piston(true);
         flyer.set(Coord::new(1, 0, 0), plain(Kind::GlazedTerracotta));
+        flyer.tick().unwrap(); // start delay
         flyer.tick().unwrap();
         flyer.tick().unwrap();
         flyer.remove(Coord::new(0, -1, 0));
@@ -1768,6 +1826,7 @@ mod tests {
         let mut flyer = Flyer::with_defaults();
         flyer.set(Coord::new(15, 0, 0), piston(0, false, false, 0, false));
         flyer.set(Coord::new(15, -1, 0), Block::rod(0, false).unwrap());
+        flyer.tick().unwrap(); // start delay
         let report = flyer.tick().unwrap();
         assert_eq!(report.chunks_ticked, 1);
         assert_eq!(
@@ -1867,13 +1926,13 @@ mod tests {
         into.set(Coord::new(-1, -2, 0), piston(2, false, false, 0, false));
         into.set(Coord::new(-1, -1, 0), plain(Kind::SmoothStone));
         into.set(Coord::new(-1, -3, 0), plain(Kind::RedstoneBlock));
-        assert_eq!(pulses(&mut into, 4), [true, false, false, false]);
+        assert_eq!(pulses(&mut into, 4), [false, true, false, false]);
 
         let mut out = watcher();
         out.set(FRONT, plain(Kind::SmoothStone));
         out.set(Coord::new(-1, -1, 0), piston(2, false, false, 0, false));
         out.set(Coord::new(-1, -2, 0), plain(Kind::RedstoneBlock));
-        assert_eq!(pulses(&mut out, 4), [true, false, false, false]);
+        assert_eq!(pulses(&mut out, 4), [false, true, false, false]);
     }
 
     #[test]
@@ -1893,7 +1952,7 @@ mod tests {
         let source = Coord::new(-1, -1, 0);
         flyer.set(FRONT, piston(4, false, false, 0, false));
         flyer.set(source, Block::rod(0, false).unwrap());
-        assert_eq!(pulses(&mut flyer, 3), [true, false, false]);
+        assert_eq!(pulses(&mut flyer, 3), [false, true, false]);
         flyer.remove(source);
         assert_eq!(pulses(&mut flyer, 3), [true, false, false]);
     }
@@ -1940,6 +1999,8 @@ mod tests {
         flyer.set(Coord::new(1, 0, 0), piston(2, false, false, 0, false));
         flyer.set(FRONT, piston(2, false, false, 0, false));
         flyer.set(Coord::new(0, 1, 0), piston(4, false, false, 0, false));
+        flyer.tick().unwrap();
+        assert!(flyer.get(Coord::new(1, 0, 0)).unwrap().starting());
         assert_eq!(flyer.tick().unwrap().extensions_started, 1);
         assert_eq!(flyer.get(Coord::new(1, 0, 0)).unwrap().state(), 1);
     }
@@ -2140,7 +2201,9 @@ mod tests {
 
         let pulsed = session.tick(&[], PrescribedOrder::BeforeNatural).unwrap();
         assert_eq!(pulsed.natural.powered_pistons, 1);
-        assert_eq!(pulsed.natural.extensions_started, 1);
+        assert_eq!(pulsed.natural.extensions_started, 0);
+        let started = session.tick(&[], PrescribedOrder::BeforeNatural).unwrap();
+        assert_eq!(started.natural.extensions_started, 1);
     }
 
     #[test]
@@ -2260,6 +2323,7 @@ mod tests {
             PrescribedOrder::AfterNatural,
         ] {
             let mut flyer = powered_piston(false);
+            flyer.set(Coord::new(0, 0, 0), pending_piston(0));
             flyer.set(Coord::new(10, 0, 0), plain(Kind::Glass));
             let mut session = PrescribedSession::new(flyer);
             let mut trace = session.new_trace();
@@ -2312,7 +2376,8 @@ mod tests {
         for seed in 0..128 {
             let mut flyer = powered_piston(false);
             flyer.rng_state = seed;
-            flyer.set(Coord::new(4, 0, 0), piston(0, false, false, 0, false));
+            flyer.set(Coord::new(0, 0, 0), pending_piston(0));
+            flyer.set(Coord::new(4, 0, 0), pending_piston(0));
             flyer.set(Coord::new(4, -1, 0), Block::rod(0, false).unwrap());
             flyer.set(input, plain(Kind::Glass));
             let mut session = PrescribedSession::new(flyer);
@@ -2405,7 +2470,7 @@ mod tests {
             flyer.set(owner, piston(0, false, false, 1, false));
             flyer.set(Coord::new(1, 0, 0), plain(Kind::PistonArm));
             flyer.set(moved, Block::plain(Kind::SmoothStone, true).unwrap());
-            flyer.set(second_piston, piston(2, false, false, 0, false));
+            flyer.set(second_piston, pending_piston(2));
             flyer.set(Coord::new(2, -2, 0), Block::rod(0, false).unwrap());
             flyer.set(input, plain(Kind::Slime));
             flyer.set_piston_blocks(owner, vec![moved]).unwrap();
@@ -2915,6 +2980,7 @@ mod tests {
                 },
             )
             .unwrap();
+        flyer.tick().unwrap(); // start delay
         let report = flyer.tick().unwrap();
         assert_eq!(report.extension_failures, 1);
         assert_eq!(flyer.get(Coord::new(1, 0, 0)).unwrap().kind(), Kind::Chest);

@@ -22,6 +22,9 @@ const VERSION: u16 = 2;
 const MOTION_VERSION: u16 = 3;
 /// Written only when primed TNT moves upward or horizontally, or is off centre.
 const DRIFT_VERSION: u16 = 4;
+/// Written only when some piston has a pending start. Laid out as version 4.
+const START_VERSION: u16 = 5;
+const START_PENDING: u16 = 1 << 12;
 /// Above the speed gravity and drag can reach (1.96 blocks per game tick).
 const MAX_TNT_SPEED: f64 = 2.0;
 /// Four seconds at 10 simulator steps per second.
@@ -195,10 +198,13 @@ impl Block {
     }
 
     pub fn from_cell(cell: u16) -> Result<Self, Error> {
-        if cell & 0xf000 != 0 {
+        if cell & 0xe000 != 0 {
             return Err(invalid("nonzero reserved cell bits"));
         }
         let kind = Kind::try_from(cell & 15)?;
+        if cell & START_PENDING != 0 && kind != Kind::Piston {
+            return Err(invalid("only pistons can have a pending start"));
+        }
         let direction = (cell >> 5) & 7;
         let bit8 = cell & 0x100 != 0;
         let angry = cell & 0x200 != 0;
@@ -259,6 +265,17 @@ impl Block {
     }
     pub fn state(self) -> u8 {
         ((self.0 >> 10) & 3) as u8
+    }
+    /// A piston that was powered while retracted and extends at its next turn.
+    pub fn starting(self) -> bool {
+        self.kind() == Kind::Piston && self.0 & START_PENDING != 0
+    }
+    /// No effect on blocks other than pistons.
+    pub fn with_starting(self, starting: bool) -> Self {
+        if self.kind() != Kind::Piston {
+            return self;
+        }
+        Self((self.0 & !START_PENDING) | if starting { START_PENDING } else { 0 })
     }
 }
 
@@ -681,6 +698,7 @@ impl Flyer {
                 z: converted(pos.z, shift_z)?,
             })
         };
+        let starting = blocks.iter().any(|(_, block)| block.starting());
         let mut sections: BTreeMap<(u64, u64, u64), Vec<(u16, u16)>> = BTreeMap::new();
         for (pos, block) in blocks {
             let pos = normalize(pos)?;
@@ -701,7 +719,9 @@ impl Flyer {
                 || entity.vz != 0.0
                 || entity.vy > 0.0
         });
-        let version = if drift {
+        let version = if starting {
+            START_VERSION
+        } else if drift {
             DRIFT_VERSION
         } else if motion {
             MOTION_VERSION
@@ -785,7 +805,7 @@ impl Flyer {
                 output.extend_from_slice(&entity.y_offset.to_le_bytes());
                 output.extend_from_slice(&entity.vy.to_le_bytes());
             }
-            if version == DRIFT_VERSION {
+            if version >= DRIFT_VERSION {
                 for value in [entity.x_offset, entity.z_offset, entity.vx, entity.vz] {
                     output.extend_from_slice(&value.to_le_bytes());
                 }
@@ -800,7 +820,10 @@ impl Flyer {
             return Err(invalid("invalid magic"));
         }
         let version = reader.u16()?;
-        if !matches!(version, 1 | VERSION | MOTION_VERSION | DRIFT_VERSION) {
+        if !matches!(
+            version,
+            1 | VERSION | MOTION_VERSION | DRIFT_VERSION | START_VERSION
+        ) {
             return Err(invalid(format!("unsupported version {version}")));
         }
         let phase_x = reader.byte()?;
@@ -849,6 +872,9 @@ impl Flyer {
                 let block = Block::from_cell(cell)?;
                 if version == 1 && (block.kind() as u16) > Kind::PistonArm as u16 {
                     return Err(invalid("version 1 contains an unknown block kind"));
+                }
+                if version < START_VERSION && block.starting() {
+                    return Err(invalid("pending piston starts need version 5"));
                 }
                 flyer.set(coordinate, block);
             }
@@ -931,7 +957,7 @@ impl Flyer {
                 if version == MOTION_VERSION && entity.vy > 0.0 {
                     return Err(invalid("invalid TNT offset or velocity"));
                 }
-                if version == DRIFT_VERSION {
+                if version >= DRIFT_VERSION {
                     entity.x_offset = f64::from_bits(reader.u64()?);
                     entity.z_offset = f64::from_bits(reader.u64()?);
                     entity.vx = f64::from_bits(reader.u64()?);
@@ -1126,6 +1152,21 @@ mod tests {
             assert_eq!(flyer.primed_tnt()[0].fuse, loaded);
         }
         *bytes.last_mut().unwrap() = 81;
+        assert!(Flyer::from_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn pending_piston_start_is_saved_as_version_five() {
+        let mut flyer = Flyer::with_defaults();
+        let pending = Block::piston(0, false, false, 0, false)
+            .unwrap()
+            .with_starting(true);
+        flyer.set(Coord::new(0, 0, 0), pending);
+        let mut bytes = flyer.to_bytes().unwrap();
+        assert_eq!(&bytes[4..6], &START_VERSION.to_le_bytes());
+        let loaded = Flyer::from_bytes(&bytes).unwrap();
+        assert_eq!(loaded.get(Coord::new(0, 0, 0)), Some(pending));
+        bytes[4..6].copy_from_slice(&DRIFT_VERSION.to_le_bytes());
         assert!(Flyer::from_bytes(&bytes).is_err());
     }
 

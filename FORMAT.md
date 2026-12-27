@@ -1,18 +1,19 @@
-# FastFlyer file format, versions 2 to 4
+# FastFlyer file format, versions 2 to 5
 
 Files use the `.flyer` extension. All multibyte integers are little endian.
 Unsigned variable integers use seven payload bits per byte, with the high bit
 indicating another byte. Decoders reject overlong encodings and trailing data.
-Readers accept versions 1 to 4. Writers emit version 4 only when some primed TNT
+Readers accept versions 1 to 5. Writers emit version 5 only when some piston
+has a pending start, otherwise version 4 only when some primed TNT
 moves upward or horizontally or has a horizontal offset other than 0.5,
 otherwise version 3 only when some has a nonzero height offset or vertical
-velocity, and version 2 otherwise.
+velocity, and version 2 otherwise. Version 5 has the version 4 layout.
 Older readers cannot read files of a newer version.
 
 | Field | Encoding |
 | --- | --- |
 | Magic | four ASCII bytes `FFLY` |
-| Version | `u16`, currently 2, 3 or 4 |
+| Version | `u16`, currently 2 to 5 |
 | X phase | `u8`, 0–15 |
 | Z phase | `u8`, 0–15 |
 | RNG state | `u64` |
@@ -69,7 +70,8 @@ Cell bits:
 | 8 | Observer powered / piston sticky |
 | 9 | Piston angry |
 | 10–11 | Piston state, 0–3 |
-| 12–15 | Reserved, zero |
+| 12 | Piston start pending (version 5 only) |
+| 13–15 | Reserved, zero |
 
 Directions are `0=+x, 1=-x, 2=+y, 3=-y, 4=+z, 5=-z`.
 Fields unused by a kind must be zero. Every combination of a piston's moving,

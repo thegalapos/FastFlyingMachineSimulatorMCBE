@@ -35,11 +35,12 @@ const MOVING: u16 = 1 << 4;
 const BIT8: u16 = 1 << 8; // observer powered / piston sticky
 const ANGRY: u16 = 1 << 9;
 const STATE: u16 = 3 << 10;
-// Simulator-only flag bits; the file format keeps bits 12..15 zero.
-const F_POWERED: u16 = 1 << 12; // piston power cache for this tick
-const F_HARD: u16 = 1 << 13; // hard-powered solid, power stage only
-const F_MARK: u16 = 1 << 14; // queued during discovery
-const FLAGS: u16 = 0xf000;
+const STARTING: u16 = 1 << 12; // piston start pending
+// Simulator-only flag bits; the file format keeps bits 13..15 zero.
+const F_POWERED: u16 = 1 << 13; // piston power cache for this tick
+const F_HARD: u16 = 1 << 14; // hard-powered solid, power stage only
+const F_MARK: u16 = 1 << 15; // queued during discovery
+const FLAGS: u16 = 0xe000;
 
 const DIRECTIONS: [(i64, i64, i64); 6] = [
     (1, 0, 0),
@@ -1168,15 +1169,16 @@ impl Fast {
                 let cell_powered = cell & F_POWERED != 0;
                 let cell = cell & !FLAGS;
                 match state(cell) {
-                    0 if cell_powered || cell & ANGRY != 0 => {
+                    0 if cell & (STARTING | ANGRY) != 0 => {
                         report.extension_attempts += 1;
                         if self.start_extension(pos, cell, report)? {
                             report.extensions_started += 1;
                         } else {
                             report.extension_failures += 1;
-                            self.set_same_kind(pos, (cell & !(MOVING | STATE)) | ANGRY);
+                            self.set_same_kind(pos, (cell & !(MOVING | STATE | STARTING)) | ANGRY);
                         }
                     }
+                    0 if cell_powered => self.set_same_kind(pos, cell | STARTING),
                     1 => {
                         self.finish_movement(pos, cell, 2);
                         report.extensions_finished += 1;
@@ -1479,7 +1481,7 @@ impl Fast {
         self.queue = sources;
         report.blocks_moved += destinations.len();
         self.place_indexed(front, ARM);
-        self.set_same_kind(pos, (piston & !(MOVING | STATE | ANGRY)) | (1 << 10));
+        self.set_same_kind(pos, (piston & !(MOVING | STATE | ANGRY | STARTING)) | (1 << 10));
         self.note_update(pos);
         self.set_valid_list(pos, destinations);
         self.record(outcome);
@@ -1519,7 +1521,7 @@ impl Fast {
                 report.blocks_moved += destinations.len();
             }
         }
-        self.set_same_kind(pos, (piston & !(MOVING | STATE)) | (3 << 10));
+        self.set_same_kind(pos, (piston & !(MOVING | STATE | STARTING)) | (3 << 10));
         self.note_update(pos);
         self.set_valid_list(pos, destinations);
         self.record(outcome);
@@ -1536,7 +1538,7 @@ impl Fast {
             }
             self.recycle(destinations);
         }
-        self.set_same_kind(pos, (piston & !(MOVING | STATE)) | (next_state << 10));
+        self.set_same_kind(pos, (piston & !(MOVING | STATE | STARTING)) | (next_state << 10));
     }
 
     fn finish_moved_block(&mut self, pos: Coord) {

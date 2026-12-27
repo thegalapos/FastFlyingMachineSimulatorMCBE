@@ -2079,7 +2079,7 @@ function cycleState(pos){
   const front=pos.map((value,i)=>value+directions[block.direction][i]);
   const frontId=key(front),frontCell=editFlyer.cells.get(frontId);
   if(block.state===0&&frontCell!==undefined)return 'Cannot extend: the cell in front is occupied.';
-  editFlyer.cells.set(id,(cell&~(3<<10))|(nextState<<10));
+  editFlyer.cells.set(id,(cell&~(7<<10))|(nextState<<10)); // also drops a pending start
   if(block.state===0)editFlyer.cells.set(frontId,10);
   const ownArm=(trace.initial_arms||[]).some(([armPos,facing])=>key(armPos)===frontId&&facing===block.direction);
   if(block.state===2&&frontCell!==undefined&&(frontCell&15)===10&&ownArm)editFlyer.cells.delete(frontId);

@@ -118,6 +118,26 @@ pulse after a one-tick delay. Updates are:
 Clearing `moving` flags, finishing a movement, the `angry` flag, container
 contents, and placing blocks are not updates.
 
+## Piston start delay
+
+As on Bedrock, a powered retracted piston takes one step before it starts to
+extend. At its turn in the piston stage it only records a pending start: it
+stays in state 0 and movable. At its next turn it attempts to extend, whether
+or not it is still powered. The pending start travels with a moved piston. A
+one-step observer pulse therefore gives:
+
+| Step | After the step | Movable |
+| --- | --- | --- |
+| 1 | delay (state 0, start pending) | yes |
+| 2 | extending (state 1) | no |
+| 3 | extended (state 2) | no |
+| 4 | retracting (state 3) | no |
+| 5 | retracted (state 0) | yes |
+
+A piston that stays powered stays extended. Retraction has no delay. A failed
+attempt drops the pending start and makes the piston angry; an angry piston
+retries without a new delay.
+
 ## Piston stage and chunks
 
 All nonmoving, unpowered pistons have `angry` cleared before any piston update.

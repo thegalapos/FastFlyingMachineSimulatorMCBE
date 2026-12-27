@@ -123,7 +123,7 @@ class StorageTests(unittest.TestCase):
             flyer.set((1, 0, 0), Block(Kind.SLIME))
             flyer.save(source)
             subprocess.run(["cargo", "run", "--quiet", "--bin", "fastflyer-sim", "--",
-                            str(source), str(result), "1"], check=True,
+                            str(source), str(result), "2"], check=True,  # start delay
                            cwd=Path(__file__).resolve().parents[1], capture_output=True)
             loaded = Flyer.load(result)
             # Saved coordinates are normalized: original Y=-1 becomes Y=0.
