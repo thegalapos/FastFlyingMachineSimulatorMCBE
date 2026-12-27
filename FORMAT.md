@@ -1,16 +1,18 @@
-# FastFlyer file format, versions 2 and 3
+# FastFlyer file format, versions 2 to 4
 
 Files use the `.flyer` extension. All multibyte integers are little endian.
 Unsigned variable integers use seven payload bits per byte, with the high bit
 indicating another byte. Decoders reject overlong encodings and trailing data.
-Readers accept versions 1, 2 and 3. Writers emit version 3 only when some
-primed TNT has a nonzero height offset or velocity, and version 2 otherwise.
+Readers accept versions 1 to 4. Writers emit version 4 only when some primed TNT
+moves upward or horizontally or has a horizontal offset other than 0.5,
+otherwise version 3 only when some has a nonzero height offset or vertical
+velocity, and version 2 otherwise.
 Older readers cannot read files of a newer version.
 
 | Field | Encoding |
 | --- | --- |
 | Magic | four ASCII bytes `FFLY` |
-| Version | `u16`, currently 2 or 3 |
+| Version | `u16`, currently 2, 3 or 4 |
 | X phase | `u8`, 0–15 |
 | Z phase | `u8`, 0–15 |
 | RNG state | `u64` |
@@ -22,7 +24,7 @@ Older readers cannot read files of a newer version.
 | Container-state count | unsigned variable integer (version 2) |
 | Container states | as below, sorted by coordinate `(x, y, z)` |
 | Primed-TNT count | unsigned variable integer (version 2) |
-| Primed-TNT entities | as below, sorted by position, fuse, offset, then velocity |
+| Primed-TNT entities | as below, sorted by position, fuse, then the version 3 and 4 fields in file order |
 
 Each subchunk has `chunk_x`, `chunk_z`, and `section_y` as unsigned variable
 integers, then an unsigned variable integer occupied count. It then contains
@@ -49,7 +51,10 @@ Each primed-TNT entity has its position and fuse (`u8`, 1–40 remaining
 simulator steps; 10 steps are one second). Version 3 adds, for every entity, the
 height offset of its bottom above the position's `y` (IEEE 754 `f64`, in
 `[0, 1)`) and its vertical velocity (`f64`, blocks per game tick, in
-`[-2, 0]`). Both are zero in version 2. Multiple entities may share a
+`[-2, 0]`, or `[-2, 2]` in version 4). Both are zero in version 2. Version 4 then
+adds, for every entity, the x and z offsets of its centre from the position's `x`
+and `z` (`f64`, in `[0, 1)`) and the x and z velocities (`f64`, in `[-2, 2]`).
+Offsets are 0.5 and velocities zero in earlier versions. Multiple entities may share a
 position. Older version-2 writers used an 80-step fuse: readers accept stored
 values 41–80 and load them as 40. Writers never emit values above 40.
 Explosions have no seed field of their own; it is derived from the RNG state.

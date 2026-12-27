@@ -30,15 +30,21 @@ while the signal remains on.
 
 ## Primed TNT movement
 
-Primed TNT moves only vertically, starting at rest at the bottom of its cell.
-There is no horizontal motion and no initial hop. Each step runs two game
-ticks, and each game tick does `vy -= 0.04; y += vy; vy *= 0.98`, where `y` is
-the height of the bottom of the TNT. TNT lands on the top of any non-moving
-block, treated as a full cube: if it would reach or cross that top, it stops
-there with `vy = 0`. Every crossed cell is checked. A block in motion gives no
-support, and resting TNT falls again once its support is gone. A block occupying
-the same cell as the TNT neither pushes nor holds it. TNT is 0.98 blocks tall,
-which does not matter while it only falls. There is no bottom of the world.
+Dispensed TNT starts centred at the bottom of its cell (x and z offsets 0.5)
+with `vy = 0.2` and a horizontal speed of 0.02 blocks per game tick at a random
+angle. Angles come from a SplitMix64 stream seeded by the saved RNG state,
+without advancing it, and are assigned to the dispensers firing on a step in
+coordinate order. TNT added by an editor starts wherever and however fast it is
+given; the default is at rest.
+
+Each step runs two game ticks, and each game tick does `vy -= 0.04`, moves along
+Y, X and then Z by the velocity, and multiplies all three velocities by 0.98.
+TNT collides as a 0.98-block cube with any non-moving block, treated as a full
+cube: it stops against the face it would reach or cross, and that velocity
+component becomes zero. Every crossed cell is checked. A block the TNT already
+overlaps along that axis neither pushes nor holds it, and neither does a block in
+motion. Resting TNT falls again once its support is gone. There is no ground
+friction or bounce, and no bottom of the world.
 
 TNT moves in the TNT stage at the start of each step, before its fuse is
 checked, so it moves for 80 game ticks in all. It does not move in the step
@@ -48,8 +54,7 @@ that dispensed it.
 
 TNT explodes on the 40th step after it was primed, at the start of the step,
 and `TickReport::tnt_detonations` is incremented. The blast has power 4 and is
-centred horizontally in the TNT's cell, 0.06125 above the bottom of the TNT.
-One ray goes
+centred on the TNT's x and z position, 0.06125 above its bottom. One ray goes
 through each of the 1352 surface points of a 16×16×16 grid, with its own
 strength `4 × random(0.7..1.3)`. While its strength is positive, a ray samples
 its cell: a block there subtracts `(blast resistance + 0.3) × 0.3` and is

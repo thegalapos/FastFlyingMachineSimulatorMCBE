@@ -815,7 +815,7 @@ function tntMaterials(bright){
   }
   return tntMaterialSets.get(bright);
 }
-// `position` is the cell, raised by the height offset. The blink changes every 5 ticks (0.5 game seconds).
+// `position` is the cell, shifted by the entity's offsets from its bottom centre. The blink changes every 5 ticks (0.5 game seconds).
 function makePrimedTnt(position,fuse){
   const bright=Math.floor((40-fuse)/5)%2===1;
   const cube=new THREE.Mesh(box(.98,.98,.98),tntMaterials(bright));
@@ -843,10 +843,10 @@ function makePuffs(){
     for(const entity of item.metadata.primedTnt){
       if(entity.fuse!==1)continue;
       const centre=point(entity.position).add(point(item.origin));
-      // It still falls for two game ticks before it explodes.
+      // It still moves for two game ticks before it explodes. Collisions are ignored here.
       let y=entity.yOffset,vy=entity.vy;
       if(vy)for(let i=0;i<2;i++){vy-=.04;y+=vy;vy*=.98;}
-      centre.y+=y;
+      centre.x+=entity.xOffset-.5+entity.vx*1.98;centre.y+=y;centre.z+=entity.zOffset-.5+entity.vz*1.98;
       for(let i=0;i<24;i++){
         const up=1-(i+.5)/12,around=i*2.39996,flat=Math.sqrt(1-up*up);
         const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map,transparent:true,depthWrite:false}));
@@ -1043,7 +1043,8 @@ function render() {
   if(current){
     current.metadata||=parseFlyer(current.bytes);
     for(const entity of current.metadata.primedTnt)
-      makePrimedTnt(entity.position.map((value,i)=>value+current.origin[i]+(i===1?entity.yOffset:0)),entity.fuse);
+      makePrimedTnt(entity.position.map((value,i)=>value+current.origin[i]+
+        [entity.xOffset-.5,entity.yOffset,entity.zOffset-.5][i]),entity.fuse);
   }
   makePuffs();
   for(const [pos,block] of halfwayHeads)makeHalfwayHead(pos,block);

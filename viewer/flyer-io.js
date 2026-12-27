@@ -5,8 +5,11 @@ const MAX_SAFE=BigInt(Number.MAX_SAFE_INTEGER);
 const U64_MAX=(1n<<64n)-1n;
 const coord=key=>key.split(',').map(Number);
 const compare=(a,b)=>a[0]-b[0]||a[1]-b[1]||a[2]-b[2];
-const compareEntities=(a,b)=>compare(a.position,b.position)||a.fuse-b.fuse||a.yOffset-b.yOffset||a.vy-b.vy;
-const validMotion=({yOffset,vy})=>yOffset>=0&&yOffset<1&&vy>=-2&&vy<=0;
+const compareEntities=(a,b)=>compare(a.position,b.position)||a.fuse-b.fuse||a.yOffset-b.yOffset||a.vy-b.vy||
+  a.xOffset-b.xOffset||a.zOffset-b.zOffset||a.vx-b.vx||a.vz-b.vz;
+const validMotion=({xOffset,yOffset,zOffset,vx,vy,vz})=>
+  [xOffset,yOffset,zOffset].every(value=>value>=0&&value<1)&&[vx,vy,vz].every(value=>Math.abs(value)<=2);
+const drifts=({xOffset,zOffset,vx,vy,vz})=>xOffset!==.5||zOffset!==.5||!!vx||!!vz||vy>0;
 const safe=value=>{
   if(value>MAX_SAFE)throw Error('This flyer has coordinates or counts too large for browser editing.');
   return Number(value);
@@ -34,7 +37,7 @@ export function parseFlyer(raw){
   const position=()=>[varint(),varint(),varint()];
   if(String.fromCharCode(u8(),u8(),u8(),u8())!=='FFLY')throw Error('Not a .flyer file');
   const version=u16();
-  if(version<1||version>3)throw Error('Unsupported .flyer version');
+  if(version<1||version>4)throw Error('Unsupported .flyer version');
   const phaseX=u8(),phaseZ=u8();
   need(8);const rngState=view.getBigUint64(offset,true);offset+=8;
   const pushLimit=varint();
@@ -71,8 +74,9 @@ export function parseFlyer(raw){
     }
     const entityCount=varint();let previousEntity=null;
     for(let i=0;i<entityCount;i++){
-      const entity={position:position(),fuse:u8(),yOffset:version===3?f64():0,vy:version===3?f64():0};
-      if(entity.fuse<1||entity.fuse>80||!validMotion(entity)||
+      const entity={position:position(),fuse:u8(),yOffset:version>=3?f64():0,vy:version>=3?f64():0,
+        xOffset:version===4?f64():.5,zOffset:version===4?f64():.5,vx:version===4?f64():0,vz:version===4?f64():0};
+      if(entity.fuse<1||entity.fuse>80||!validMotion(entity)||(version===3&&entity.vy>0)||
          (previousEntity&&compareEntities(previousEntity,entity)>0))
         throw Error('Invalid primed TNT entity');
       previousEntity={...entity};
@@ -115,9 +119,10 @@ export function serializeFlyer(flyer){
     const data=new DataView(new ArrayBuffer(8));data.setFloat64(0,value,true);
     for(let i=0;i<8;i++)u8(data.getUint8(i));
   };
-  const motion=(flyer.primedTnt||[]).some(entity=>entity.yOffset||entity.vy);
+  const drift=(flyer.primedTnt||[]).some(entity=>drifts({xOffset:.5,zOffset:.5,...entity}));
+  const version=drift?4:(flyer.primedTnt||[]).some(entity=>entity.yOffset||entity.vy)?3:2;
   [...'FFLY'].forEach(char=>u8(char.charCodeAt(0)));
-  u16(motion?3:2);u8(flyer.phaseX);u8(flyer.phaseZ);
+  u16(version);u8(flyer.phaseX);u8(flyer.phaseZ);
   for(let i=0;i<8;i++)u8(Number((flyer.rngState>>(8n*BigInt(i)))&255n));
   varint(flyer.pushLimit);
   const sortedSections=[...sections].sort((a,b)=>compare(coord(a[0]),coord(b[0])));
@@ -148,14 +153,16 @@ export function serializeFlyer(flyer){
     position(moved(id));varint(state.tntCount);u8(state.cooldown);u8(Number(state.powered));
   }
   const entities=[...(flyer.primedTnt||[])].map(entity=>({position:moved(entity.position.join(',')),fuse:entity.fuse,
-      yOffset:entity.yOffset||0,vy:entity.vy||0}))
+      yOffset:entity.yOffset||0,vy:entity.vy||0,xOffset:entity.xOffset??.5,zOffset:entity.zOffset??.5,
+      vx:entity.vx||0,vz:entity.vz||0}))
     .sort(compareEntities);
   varint(entities.length);
   for(const entity of entities){
     if(!Number.isInteger(entity.fuse)||entity.fuse<1||entity.fuse>40)throw Error('Invalid primed TNT fuse');
-    if(!validMotion(entity))throw Error('Invalid primed TNT height or velocity');
+    if(!validMotion(entity))throw Error('Invalid primed TNT offset or velocity');
     position(entity.position);u8(entity.fuse);
-    if(motion){f64(entity.yOffset);f64(entity.vy);}
+    if(version>=3){f64(entity.yOffset);f64(entity.vy);}
+    if(version===4){f64(entity.xOffset);f64(entity.zOffset);f64(entity.vx);f64(entity.vz);}
   }
   return {bytes:new Uint8Array(bytes),shift};
 }

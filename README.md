@@ -40,11 +40,11 @@ dispensers: place a container in Edit mode, then set its TNT count in the
 Container contents panel. The Python API provides `Block.hopper(direction)`,
 `Block.dispenser(direction)`, `Block(Kind.CHEST)`, and
 `flyer.set_tnt_count(pos, count)`. Files preserve inventories and primed-TNT
-fuses, heights and velocities ([format](FORMAT.md)); older files remain
+fuses, positions and velocities ([format](FORMAT.md)); older files remain
 readable, but older editors cannot open files saved by newer versions. Primed
-TNT falls under gravity, explodes after 4 seconds and destroys blocks
-([rules](SIMULATION.md#explosions)); horizontal TNT movement and entity damage
-are not simulated.
+TNT hops, drifts, falls and collides with blocks, explodes after 4 seconds and
+destroys blocks ([rules](SIMULATION.md#explosions)); entity damage is not
+simulated.
 
 Rust example:
 
