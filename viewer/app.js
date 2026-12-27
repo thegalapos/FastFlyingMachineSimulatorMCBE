@@ -779,33 +779,96 @@ function makeRod(pos,block) {
   const tip=pickable(new THREE.Mesh(box(.3,.12,.3),white),pos);tip.position.y=.39;group.add(tip);
   content.add(group);
 }
-const fuseLabelTextures=new Map();
-function primedTntTexture(){
-  if(textures.has('primed-tnt'))return textures.get('primed-tnt');
-  const canvas=document.createElement('canvas');canvas.width=64;canvas.height=64;
-  const ctx=canvas.getContext('2d');ctx.fillStyle='#bd4628';ctx.fillRect(0,0,64,64);
-  ctx.fillStyle='#edb657';ctx.fillRect(0,5,64,10);ctx.fillRect(0,49,64,10);
-  ctx.fillStyle='#3b3030';ctx.fillRect(8,24,48,16);
-  ctx.fillStyle='#f6ead0';ctx.font='bold 12px monospace';ctx.textAlign='center';ctx.textBaseline='middle';
-  ctx.fillText('TNT',32,32);
-  const texture=new THREE.CanvasTexture(canvas);texture.magFilter=THREE.NearestFilter;
-  texture.minFilter=THREE.NearestFilter;texture.colorSpace=THREE.SRGBColorSpace;
-  textures.set('primed-tnt',texture);return texture;
+function pixelTexture(id,draw){
+  if(!textures.has(id)){
+    const canvas=document.createElement('canvas');canvas.width=16;canvas.height=16;
+    const ctx=canvas.getContext('2d');
+    draw((color,x,y,w,h)=>{ctx.fillStyle=color;ctx.fillRect(x,y,w,h);});
+    const texture=new THREE.CanvasTexture(canvas);texture.magFilter=THREE.NearestFilter;
+    texture.minFilter=THREE.NearestFilter;texture.colorSpace=THREE.SRGBColorSpace;textures.set(id,texture);
+  }
+  return textures.get(id);
 }
-function fuseLabelTexture(fuse){
-  if(fuseLabelTextures.has(fuse))return fuseLabelTextures.get(fuse);
-  const canvas=document.createElement('canvas');canvas.width=96;canvas.height=40;
-  const ctx=canvas.getContext('2d');ctx.fillStyle='#182023dd';ctx.fillRect(0,0,96,40);
-  ctx.fillStyle='#ffd9b2';ctx.font='bold 24px monospace';ctx.textAlign='center';ctx.textBaseline='middle';
-  ctx.fillText(`${fuse}`,48,20);
-  const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;
-  fuseLabelTextures.set(fuse,texture);return texture;
+const tntMaterialSets=new Map();
+function tntMaterials(bright){
+  if(!tntMaterialSets.has(bright)){
+    const side=pixelTexture('tnt-side',fill=>{
+      fill('#c63d2b',0,0,16,16);
+      for(let x=3;x<16;x+=4)fill('#8f271f',x,0,1,16);
+      fill('#e8e2d2',0,5,16,7);
+      // T, N, T
+      for(const x of [2,11]){fill('#231c1c',x,6,3,1);fill('#231c1c',x+1,7,1,4);}
+      fill('#231c1c',6,6,1,5);fill('#231c1c',9,6,1,5);fill('#231c1c',7,7,1,2);fill('#231c1c',8,8,1,2);
+    });
+    const end=(id,fuses)=>pixelTexture(id,fill=>{
+      fill('#8f271f',0,0,16,16);
+      for(let x=1;x<16;x+=5)for(let y=1;y<16;y+=5){
+        fill('#c63d2b',x,y,4,4);
+        if(fuses){fill('#d8c8a8',x+1,y+1,2,2);fill('#3a302c',x+1,y+1,1,1);}
+      }
+    });
+    const top=end('tnt-top',true),bottom=end('tnt-bottom',false);
+    const materials=[side,side,top,bottom,side,side].map(map=>new THREE.MeshStandardMaterial(
+      {map,roughness:.8,emissive:0xffffff,emissiveIntensity:bright?.4:0}));
+    for(const material of materials)sharedMaterials.add(material);
+    tntMaterialSets.set(bright,materials);
+  }
+  return tntMaterialSets.get(bright);
 }
+// `position` is the cell, raised by the height offset. The blink changes every 5 ticks (0.5 game seconds).
 function makePrimedTnt(position,fuse){
-  const material=standardMaterial(primedTntTexture(),.68,{emissive:0x702c1c,emissiveIntensity:.3});
-  const cube=new THREE.Mesh(box(.34,.34,.34),material);cube.position.copy(point(position));content.add(cube);
-  const label=new THREE.Sprite(new THREE.SpriteMaterial({map:fuseLabelTexture(fuse),transparent:true,depthWrite:false}));
-  label.position.copy(point(position)).add(new THREE.Vector3(0,.32,0));label.scale.set(.44,.18,1);content.add(label);
+  const bright=Math.floor((40-fuse)/5)%2===1;
+  const cube=new THREE.Mesh(box(.98,.98,.98),tntMaterials(bright));
+  cube.position.copy(point(position));cube.position.y-=.01; // its bottom rests on the cell floor
+  content.add(cube);
+}
+// The tick whose entities are on screen: TNT moves and explodes at the start of a step.
+function entityTick(){return detailTrace&&stepIndex>0?detailBase+1:tickIndex;}
+const PUFF_TICKS=8;
+const puffs=new THREE.Group();scene.add(puffs);
+sharedGeometries.add(new THREE.Sprite().geometry);
+// TNT on its last fuse step explodes in the next one, so past explosions follow from the history.
+function makePuffs(){
+  empty(puffs);
+  const map=pixelTexture('puff',fill=>{
+    for(let x=0;x<16;x++)for(let y=0;y<16;y++){
+      const r=Math.hypot(x-7.5,y-7.5),shade=200+(x*7+y*13)%5*13;
+      if(r<5.5+(x*5+y*3)%3)fill(`rgb(${shade},${shade},${shade})`,x,y,1,1);
+    }
+  });
+  for(let ago=0;ago<PUFF_TICKS;ago++){
+    const item=entry(entityTick()-ago-1);
+    if(!item)continue;
+    item.metadata||=parseFlyer(item.bytes);
+    for(const entity of item.metadata.primedTnt){
+      if(entity.fuse!==1)continue;
+      const centre=point(entity.position).add(point(item.origin));
+      // It still falls for two game ticks before it explodes.
+      let y=entity.yOffset,vy=entity.vy;
+      if(vy)for(let i=0;i<2;i++){vy-=.04;y+=vy;vy*=.98;}
+      centre.y+=y;
+      for(let i=0;i<24;i++){
+        const up=1-(i+.5)/12,around=i*2.39996,flat=Math.sqrt(1-up*up);
+        const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map,transparent:true,depthWrite:false}));
+        sprite.userData={ago,centre,way:new THREE.Vector3(flat*Math.cos(around),up,flat*Math.sin(around)).multiplyScalar(.6+(i%4)*.5),size:.45+(i%3)*.2};
+        puffs.add(sprite);
+      }
+    }
+  }
+  updatePuffs();
+}
+// Age is in game ticks, so puffs follow the playback speed and hold still on pause.
+function updatePuffs(){
+  if(!puffs.children.length)return;
+  const fraction=detailTrace&&stepIndex>0?stepIndex/detailTrace.steps.length
+    :playing?direction*Math.min(1,playbackAccumulator):.5;
+  for(const sprite of puffs.children){
+    const {ago,centre,way,size}=sprite.userData,life=Math.max(0,ago+fraction)/PUFF_TICKS;
+    sprite.visible=life<1;
+    sprite.position.copy(centre).addScaledVector(way,.5+2*Math.sqrt(life));
+    sprite.scale.setScalar(size*(1+life));
+    sprite.material.opacity=Math.max(0,.85*(1-life*life));
+  }
 }
 function makeBlock(pos,cell,arms,armStickiness,powered=false,glassMask=63) {
   const block=decode(cell);
@@ -976,12 +1039,13 @@ function render() {
     if(delta)trackMoving(content.children.slice(before),delta);
     if(decode(cell).moving)trackMovingFlash(content.children.slice(before));
   }
-  const current=entry(tickIndex);
+  const current=entry(entityTick());
   if(current){
     current.metadata||=parseFlyer(current.bytes);
     for(const entity of current.metadata.primedTnt)
       makePrimedTnt(entity.position.map((value,i)=>value+current.origin[i]+(i===1?entity.yOffset:0)),entity.fuse);
   }
+  makePuffs();
   for(const [pos,block] of halfwayHeads)makeHalfwayHead(pos,block);
   // Detailed mode previews only the next actionable piston, never idle checks.
   const upcoming=detailed&&detailTrace?.steps[stepIndex];
@@ -2369,6 +2433,7 @@ function animate(now){
   updateMovingVisuals(now);
   updatePistonHeads(now);
   updateMovingFlash(now);
+  updatePuffs();
   if(editorMode==='edit'&&document.pointerLockElement===renderer.domElement&&now-lastHoverCheck>70){
     hoverAt({clientX:0,clientY:0});lastHoverCheck=now;
   }
