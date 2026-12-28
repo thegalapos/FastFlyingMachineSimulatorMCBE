@@ -709,10 +709,15 @@ impl Flyer {
                     continue;
                 };
                 let Some(block) = self.get(pos) else { continue };
+                let retraction_started = block.held()
+                    && offset(pos, DIRECTIONS[block.direction() as usize])
+                        .and_then(|piston| self.get(piston))
+                        .is_some_and(|piston| piston.kind() == Kind::Piston && piston.state() == 3);
                 if block.kind() == Kind::Observer
                     && usize::from(block.direction()) == index
                     && !block.moving()
                     && !block.pending()
+                    && !retraction_started
                     && (!block.powered() || block.held())
                 {
                     let next = if bedrock20 {
@@ -1702,6 +1707,29 @@ mod tests {
         }
         // Read at GT 2, detected on P-tick 3, lit at GT 4 and 5.
         assert_eq!(seen, [false, false, false, true, true, false, false, false]);
+    }
+
+    #[test]
+    fn bedrock20_held_observer_ignores_signal_after_retraction_starts() {
+        let observer = Coord::new(0, 0, 0);
+        let piston_pos = Coord::new(1, 0, 0);
+        let watched = Coord::new(-1, 0, 0);
+        let mut flyer = Flyer::new(0, 0, 1, 12).unwrap();
+        flyer.set(
+            observer,
+            Block::observer(0, true, false)
+                .unwrap()
+                .with_observer_timing(true, false),
+        );
+        flyer.set(piston_pos, piston(0, false, false, 3, false));
+        let updates = HashSet::from([watched]);
+
+        assert!(!flyer.trigger_observers(&updates, true));
+        assert!(!flyer.get(observer).unwrap().pending());
+
+        flyer.set(piston_pos, piston(0, false, false, 2, false));
+        assert!(flyer.trigger_observers(&updates, true));
+        assert!(flyer.get(observer).unwrap().pending());
     }
 
     #[test]
