@@ -194,7 +194,7 @@ class StorageTests(unittest.TestCase):
 
     def test_observer_timing_round_trips_as_version_six(self):
         flyer = Flyer()
-        lit = Block.observer(0, True, held=True, pending=True)
+        lit = Block.observer(0, True, held=True, pending=True, queued=True)
         flyer.set((0, 0, 0), lit)
         raw = flyer.to_bytes()
         self.assertEqual(int.from_bytes(raw[4:6], "little"), 6)

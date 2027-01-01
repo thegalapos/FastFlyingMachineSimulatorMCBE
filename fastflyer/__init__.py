@@ -88,7 +88,7 @@ def _has_motion(entities: Iterable[PrimedTnt]) -> bool:
 
 def _version(entities: Iterable[PrimedTnt], blocks: Iterable[Block]) -> int:
     blocks = list(blocks)
-    if any(block.held or block.pending for block in blocks):
+    if any(block.held or block.pending or block.queued for block in blocks):
         return _OBSERVER_VERSION
     if any(block.starting for block in blocks):
         return _START_VERSION
@@ -107,19 +107,21 @@ class Block:
     angry: bool = False
     state: int = 0
     starting: bool = False
-    # Observer bedrock20 timing: lit until the next C-tick; detected, not yet lit.
+    # Observer bedrock20 timing: in its second lit game tick; lights at the next
+    # P-tick; detected on a C-tick, becomes pending at the next P-tick.
     held: bool = False
     pending: bool = False
+    queued: bool = False
 
     def __post_init__(self) -> None:
         kind = Kind(self.kind)
         object.__setattr__(self, "kind", kind)
         if any(type(value) is not bool for value in
                (self.moving, self.powered, self.sticky, self.angry, self.starting,
-                self.held, self.pending)):
+                self.held, self.pending, self.queued)):
             raise ValueError("block flags must be booleans")
-        if kind != Kind.OBSERVER and (self.held or self.pending):
-            raise ValueError("only observers have held or pending state")
+        if kind != Kind.OBSERVER and (self.held or self.pending or self.queued):
+            raise ValueError("only observers have held, pending, or queued state")
         if self.held and not self.powered:
             raise ValueError("a held observer must be powered")
         if type(self.direction) is not int or type(self.state) is not int:
@@ -140,9 +142,10 @@ class Block:
 
     @classmethod
     def observer(cls, direction: int, powered: bool = False, moving: bool = False,
-                 held: bool = False, pending: bool = False) -> Block:
+                 held: bool = False, pending: bool = False,
+                 queued: bool = False) -> Block:
         return cls(Kind.OBSERVER, moving=moving, direction=direction, powered=powered,
-                   held=held, pending=pending)
+                   held=held, pending=pending, queued=queued)
 
     @classmethod
     def rod(cls, direction: int, moving: bool = False) -> Block:
@@ -169,6 +172,7 @@ class Block:
             cell |= int(self.powered) << 8
             cell |= int(self.held) << 9
             cell |= int(self.pending) << 10
+            cell |= int(self.queued) << 11
         if self.kind == Kind.PISTON:
             cell |= int(self.sticky) << 8
             cell |= int(self.angry) << 9
@@ -194,9 +198,8 @@ class Block:
         state = (cell >> 10) & 3
         try:
             if kind == Kind.OBSERVER:
-                if state > 1:
-                    raise FormatError("observer has unsupported state bits")
-                return cls.observer(direction, bit8, moving, angry, bool(state))
+                return cls.observer(direction, bit8, moving, angry,
+                                    bool(state & 1), bool(state & 2))
             if kind == Kind.ROD:
                 if bit8 or angry or state:
                     raise FormatError("rod has unsupported state bits")
@@ -712,7 +715,7 @@ class Flyer:
                     raise FormatError("version 1 contains an unknown block kind")
                 if version < _START_VERSION and block.starting:
                     raise FormatError("pending piston starts need version 5")
-                if version < _OBSERVER_VERSION and (block.held or block.pending):
+                if version < _OBSERVER_VERSION and (block.held or block.pending or block.queued):
                     raise FormatError("observer timing bits need version 6")
                 flyer._cells[pos] = block
         list_count = reader.varint()
@@ -807,7 +810,8 @@ class Flyer:
                  "moving": block.moving, "direction": block.direction,
                  "powered": block.powered, "sticky": block.sticky,
                  "angry": block.angry, "state": block.state, "starting": block.starting,
-                 "held": block.held, "pending": block.pending}
+                 "held": block.held, "pending": block.pending,
+                 "queued": block.queued}
                 for pos, block in sorted(self._cells.items())
             ],
             "piston_lists": [

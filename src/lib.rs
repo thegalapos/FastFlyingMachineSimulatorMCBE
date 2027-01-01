@@ -30,6 +30,7 @@ const START_PENDING: u16 = 1 << 12;
 const OBSERVER_VERSION: u16 = 6;
 const OBSERVER_HELD: u16 = 1 << 9;
 const OBSERVER_PENDING: u16 = 1 << 10;
+const OBSERVER_QUEUED: u16 = 1 << 11;
 /// Above the speed gravity and drag can reach (1.96 blocks per game tick).
 const MAX_TNT_SPEED: f64 = 2.0;
 /// Four seconds at 10 simulator steps per second.
@@ -216,8 +217,8 @@ impl Block {
         let state = (cell >> 10) & 3;
         match kind {
             Kind::Observer => {
-                // `angry` is the held bit and `state` bit 0 the pending bit.
-                if direction > 5 || (angry && !bit8) || state > 1 {
+                // `angry` is the held bit and `state` the pending and queued bits.
+                if direction > 5 || (angry && !bit8) {
                     return Err(invalid("observer has unsupported state bits"));
                 }
             }
@@ -276,18 +277,38 @@ impl Block {
             0
         }
     }
-    /// A powered observer in bedrock20 timing that stays lit until the next
-    /// C-tick, after pistons have already read it.
+    /// A powered observer in the second of its two lit game ticks (bedrock20).
     pub fn held(self) -> bool {
         self.kind() == Kind::Observer && self.0 & OBSERVER_HELD != 0
     }
-    /// An observer that detected an update and lights at the next C-tick.
+    /// An observer that detected an update and has yet to light for it.
     pub fn pending(self) -> bool {
+        self.kind() == Kind::Observer && self.0 & (OBSERVER_PENDING | OBSERVER_QUEUED) != 0
+    }
+    /// A pending observer that lights at the next P-tick.
+    pub fn due(self) -> bool {
         self.kind() == Kind::Observer && self.0 & OBSERVER_PENDING != 0
     }
-    /// Set the observer timing bits; `held` requires a powered observer. No
+    /// A pending detection made on a C-tick; it becomes due at the next P-tick.
+    pub fn queued(self) -> bool {
+        self.kind() == Kind::Observer && self.0 & OBSERVER_QUEUED != 0
+    }
+    /// No effect on blocks other than observers.
+    pub fn with_queued(self, queued: bool) -> Self {
+        if self.kind() != Kind::Observer {
+            return self;
+        }
+        Self((self.0 & !OBSERVER_QUEUED) | if queued { OBSERVER_QUEUED } else { 0 })
+    }
+    /// Turn an observer on or off, keeping its pending detections.
+    pub(crate) fn with_powered(self, powered: bool) -> Self {
+        debug_assert_eq!(self.kind(), Kind::Observer);
+        let cell = self.0 & !(0x100 | OBSERVER_HELD);
+        Self(cell | ((powered as u16) << 8))
+    }
+    /// Set the `held` and `due` bits; `held` requires a powered observer. No
     /// effect on other blocks.
-    pub fn with_observer_timing(self, held: bool, pending: bool) -> Self {
+    pub fn with_observer_timing(self, held: bool, due: bool) -> Self {
         if self.kind() != Kind::Observer {
             return self;
         }
@@ -295,7 +316,7 @@ impl Block {
         if held && self.powered() {
             cell |= OBSERVER_HELD;
         }
-        if pending {
+        if due {
             cell |= OBSERVER_PENDING;
         }
         Self(cell)
