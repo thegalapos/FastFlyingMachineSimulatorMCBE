@@ -4,7 +4,7 @@ Files use the `.flyer` extension. All multibyte integers are little endian.
 Unsigned variable integers use seven payload bits per byte, with the high bit
 indicating another byte. Decoders reject overlong encodings and trailing data.
 Readers accept versions 1 to 6. Writers emit version 6 only when some observer
-is held or pending (see [bedrock20 timing](SIMULATION.md#bedrock20-timing)),
+is held, pending or queued (see [bedrock20 timing](SIMULATION.md#bedrock20-timing)),
 otherwise version 5 only when some piston
 has a pending start, otherwise version 4 only when some primed TNT
 moves upward or horizontally or has a horizontal offset other than 0.5,
@@ -70,8 +70,8 @@ Cell bits:
 | 4 | Moving, valid for every non-air kind |
 | 5–7 | Direction, for observer, rod, piston, hopper, dispenser |
 | 8 | Observer powered / piston sticky |
-| 9 | Piston angry / observer held: powered and already read (version 6 only) |
-| 10–11 | Piston state, 0–3 / bit 10: observer pending (version 6 only) |
+| 9 | Piston angry / observer held: powered, in its second lit game tick (version 6 only) |
+| 10–11 | Piston state, 0–3 / observer bit 10: pending, bit 11: queued (version 6 only) |
 | 12 | Piston start pending (version 5 only) |
 | 13–15 | Reserved, zero |
 

@@ -456,9 +456,10 @@ function actionOrderLabels(data,start,initialCells){
 function upcomingPistonOrder(cells){
   if(detailTrace)return actionOrderLabels(detailTrace,stepIndex,cells);
   if(orderCache?.tick!==tickIndex){
-    // Pistons only act on C-ticks, so skip a P-tick.
-    const next=bedrock20&&tickIndex%2===0?tickIndex+2:tickIndex+1;
-    const current=entry(tickIndex),result=runEngine(current.bytes,next,true,true);
+    // Pistons only act on C-ticks, so first run a P-tick: it changes observers.
+    const current=entry(tickIndex),skip=bedrock20&&tickIndex%2===0;
+    const bytes=skip?runEngine(current.bytes,tickIndex+1,true).bytes:current.bytes;
+    const result=runEngine(bytes,tickIndex+(skip?2:1),true,true);
     orderCache={tick:tickIndex,trace:shiftTrace(result.trace,current.origin)};
   }
   return actionOrderLabels(orderCache.trace,0,cells);
@@ -2107,7 +2108,8 @@ function cycleState(pos){
   if(cell===undefined)return;
   const block=decode(cell);
   if(block.kind===7){
-    editFlyer.cells.set(id,cell^256);
+    // Toggling also drops bedrock20 timing bits.
+    editFlyer.cells.set(id,(cell^256)&~3584);
     try{saveEditedFlyer();}catch(error){editFlyer.cells.set(id,cell);showError(error);}
     return;
   }

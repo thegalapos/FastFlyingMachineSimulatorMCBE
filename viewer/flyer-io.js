@@ -122,8 +122,8 @@ export function serializeFlyer(flyer){
   const drift=(flyer.primedTnt||[]).some(entity=>drifts({xOffset:.5,zOffset:.5,...entity}));
   // Cell bit 12 is a pending piston start.
   const starting=[...flyer.cells.values()].some(cell=>cell&4096);
-  // Observer bits 9 and 10 are bedrock20 timing.
-  const timed=[...flyer.cells.values()].some(cell=>(cell&15)===7&&cell&1536);
+  // Observer bits 9 to 11 are bedrock20 timing.
+  const timed=[...flyer.cells.values()].some(cell=>(cell&15)===7&&cell&3584);
   const version=timed?6:starting?5:drift?4:(flyer.primedTnt||[]).some(entity=>entity.yOffset||entity.vy)?3:2;
   [...'FFLY'].forEach(char=>u8(char.charCodeAt(0)));
   u16(version);u8(flyer.phaseX);u8(flyer.phaseZ);
