@@ -11,8 +11,9 @@ The editor can place chests, hoppers, and dispensers. Their contents are
 configured in the **Container contents** panel while editing. For this first
 iteration, inventories contain TNT only; item counts use the vanilla stack
 limit of 64, with 27 chest slots, 5 hopper slots, or 9 dispenser slots.
-Individual slot layout is not stored. Container blocks are immovable by
-pistons.
+Individual slot layout is not stored. Chests and hoppers are immovable by
+pistons. Dispensers can be moved by pistons and slime or honey, and their
+inventory moves with them.
 
 A stationary hopper points toward its output, takes input from the block
 directly above, and can transfer TNT between any of the three container types.

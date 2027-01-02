@@ -329,7 +329,7 @@ fn immovable(pos: Coord, block: Block, owner: Option<Coord>) -> bool {
     owner == Some(pos)
         || block.moving()
         || block.kind() == Kind::PistonArm
-        || matches!(block.kind(), Kind::Hopper | Kind::Chest | Kind::Dispenser)
+        || matches!(block.kind(), Kind::Hopper | Kind::Chest)
         || (block.kind() == Kind::Piston && block.state() != 0)
 }
 
@@ -3435,5 +3435,39 @@ mod tests {
         assert_eq!(report.extension_failures, 1);
         assert_eq!(flyer.get(Coord::new(1, 0, 0)).unwrap().kind(), Kind::Chest);
         assert_eq!(flyer.container_state(Coord::new(1, 0, 0)).tnt_count, 12);
+    }
+
+    #[test]
+    fn pistons_move_dispensers_and_keep_inventory() {
+        let mut flyer = Flyer::with_defaults();
+        let piston_pos = Coord::new(0, 0, 0);
+        let slime = Coord::new(1, 0, 0);
+        let dispenser = Coord::new(1, 1, 0);
+        flyer.set(piston_pos, piston(0, false, false, 0, false));
+        flyer.set(Coord::new(0, -1, 0), Block::rod(0, false).unwrap());
+        flyer.set(slime, plain(Kind::Slime));
+        flyer.set(dispenser, Block::dispenser(0, false).unwrap());
+        flyer
+            .set_container_state(
+                dispenser,
+                crate::ContainerState {
+                    tnt_count: 12,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        flyer.tick().unwrap(); // start delay
+        let report = flyer.tick().unwrap();
+        assert_eq!(report.blocks_moved, 2);
+        assert_eq!(
+            flyer.get(Coord::new(1, 0, 0)).unwrap().kind(),
+            Kind::PistonArm
+        );
+        let moved_slime = Coord::new(2, 0, 0);
+        let moved_dispenser = Coord::new(2, 1, 0);
+        assert_eq!(flyer.get(moved_slime).unwrap().kind(), Kind::Slime);
+        assert_eq!(flyer.get(moved_dispenser).unwrap().kind(), Kind::Dispenser);
+        assert_eq!(flyer.container_state(moved_dispenser).tnt_count, 12);
     }
 }
