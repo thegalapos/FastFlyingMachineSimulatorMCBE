@@ -463,6 +463,7 @@ impl Flyer {
     ) -> Result<TickReport, Error> {
         let mut report = TickReport::default();
         let mut updates = HashSet::new();
+        let mut landed_observers = HashSet::new();
         if !bedrock20 {
             self.advance_observers();
         }
@@ -665,7 +666,7 @@ impl Flyer {
                     }
                     1 => {
                         action = "finish extension";
-                        let landed = bedrock20.then_some(&mut context.updates);
+                        let landed = bedrock20.then_some(&mut landed_observers);
                         self.finish_movement(pos, block, 2, landed)?;
                         report.extensions_finished += 1;
                     }
@@ -679,7 +680,7 @@ impl Flyer {
                     }
                     3 => {
                         action = "finish retraction";
-                        let landed = bedrock20.then_some(&mut context.updates);
+                        let landed = bedrock20.then_some(&mut landed_observers);
                         self.finish_movement(pos, block, 0, landed)?;
                         report.retractions_finished += 1;
                     }
@@ -740,11 +741,39 @@ impl Flyer {
                 state.schedule_seed = Some(schedule_seed);
             }
         }
+        context.updates.extend(landed_observers.iter().copied());
         let detection = if bedrock20 {
             Detection::CTick
         } else {
             Detection::Legacy
         };
+        if bedrock20 {
+            for (pos, block) in self.blocks() {
+                if block.kind() != Kind::Piston || block.moving() || block.state() != 0 {
+                    continue;
+                }
+                let front = block.direction() as usize;
+                for observer in &landed_observers {
+                    let Some(observer_block) = self.get(*observer) else {
+                        continue;
+                    };
+                    let Some(direction) =
+                        offset(*observer, DIRECTIONS[observer_block.direction() as usize])
+                    else {
+                        continue;
+                    };
+                    if direction == pos
+                        || (self.get(direction).is_some_and(is_solid)
+                            && DIRECTIONS.iter().enumerate().any(|(index, &side)| {
+                                index != front && offset(pos, side) == Some(direction)
+                            }))
+                    {
+                        self.set(pos, block.with_starting(true));
+                        break;
+                    }
+                }
+            }
+        }
         if self.trigger_observers(&context.updates, detection) {
             if let Some(view) = trace {
                 view.capture(
