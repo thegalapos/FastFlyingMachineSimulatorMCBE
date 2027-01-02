@@ -71,6 +71,50 @@ fn container_flyers_fall_back_to_reference_and_preserve_inventory() {
     same_state(&reference, &fast.to_flyer()).unwrap();
 }
 
+#[test]
+fn moving_dispenser_falls_back_to_reference_and_preserves_inventory() {
+    let mut original = Flyer::with_defaults();
+    let piston_pos = Coord::new(0, 0, 0);
+    let slime = Coord::new(1, 0, 0);
+    let dispenser = Coord::new(1, 1, 0);
+    original.set(
+        piston_pos,
+        fastflyer::Block::piston(0, false, false, 0, false).unwrap(),
+    );
+    original.set(
+        Coord::new(0, -1, 0),
+        fastflyer::Block::rod(0, false).unwrap(),
+    );
+    original.set(
+        slime,
+        fastflyer::Block::plain(Kind::Slime, false).unwrap(),
+    );
+    original.set(dispenser, fastflyer::Block::dispenser(0, false).unwrap());
+    original
+        .set_container_state(
+            dispenser,
+            fastflyer::ContainerState {
+                tnt_count: 12,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let mut reference = clone_flyer(&original);
+    let mut fast = FastFlyer::from_flyer(&original);
+    assert!(fast.window_size().is_none());
+    reference.tick().unwrap();
+    fast.tick().unwrap();
+    reference.tick().unwrap();
+    fast.tick().unwrap();
+    same_state(&reference, &fast.to_flyer()).unwrap();
+    let moved = Coord::new(2, 1, 0);
+    assert_eq!(
+        fast.to_flyer().container_state(moved).tnt_count,
+        12
+    );
+}
+
 /// Saved bedrock20 observer timing uses legacy timing through the reference.
 #[test]
 fn observer_timing_flyers_fall_back_to_reference() {
